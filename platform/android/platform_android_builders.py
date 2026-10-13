@@ -8,10 +8,12 @@ def generate_android_binaries(target, source, env):
     gradle_process = []
 
     if sys.platform.startswith("win"):
+        # Use an explicit relative path: with `NoDefaultCurrentDirectoryInExePath` set, cmd.exe doesn't look for
+        # bare command names in the current directory, and "gradlew.bat" is not found.
         gradle_process = [
             "cmd",
             "/c",
-            "gradlew.bat",
+            ".\\gradlew.bat",
         ]
     else:
         gradle_process = ["./gradlew"]
@@ -31,4 +33,5 @@ def generate_android_binaries(target, source, env):
     subprocess.run(
         gradle_process,
         cwd="platform/android/java",
+        check=True,
     )

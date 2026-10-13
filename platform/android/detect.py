@@ -111,13 +111,23 @@ def get_flags():
 def install_ndk_if_needed(env: "SConsEnvironment"):
     sdk_root = env["ANDROID_HOME"]
     if not os.path.exists(get_android_ndk_root(env)):
-        extension = ".bat" if os.name == "nt" else ""
-        sdkmanager = os.path.join(sdk_root, "cmdline-tools", "latest", "bin", "sdkmanager" + extension)
-        if os.path.exists(sdkmanager):
+        cmdline_bin = os.path.join(sdk_root, "cmdline-tools", "latest", "bin")
+        # Recent cmdline-tools deprecate `sdkmanager` in favor of the `android` CLI, and the `sdkmanager` shim
+        # fails to install packages (and cmd.exe splits an unquoted "ndk;<version>" argument at the ';').
+        android_cli = os.path.join(cmdline_bin, "android" + (".exe" if os.name == "nt" else ""))
+        sdkmanager = os.path.join(cmdline_bin, "sdkmanager" + (".bat" if os.name == "nt" else ""))
+        if os.path.exists(android_cli):
+            print("Installing Android NDK...")
+            subprocess.check_call([android_cli, "sdk", "install", "ndk/" + get_ndk_version()])
+        elif os.path.exists(sdkmanager):
             # Install the Android NDK
             print("Installing Android NDK...")
             ndk_download_args = "ndk;" + get_ndk_version()
-            subprocess.check_call([sdkmanager, ndk_download_args])
+            if os.name == "nt":
+                # cmd.exe treats ';' as an argument delimiter for batch files, so the argument must be quoted.
+                subprocess.check_call(f'"{sdkmanager}" "{ndk_download_args}"')
+            else:
+                subprocess.check_call([sdkmanager, ndk_download_args])
         else:
             print_error(
                 f'Cannot find "{sdkmanager}". Please ensure ANDROID_HOME is correct and cmdline-tools'
