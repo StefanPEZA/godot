@@ -481,7 +481,6 @@ public:
 	virtual void start_expr_cond_buffer(BranchType p_type) override;
 	virtual void flush_expr_cond_buffer(BranchType p_type) override;
 	virtual void write_expr_cond_jump_if(BranchType p_type, const Address &p_condition) override;
-	virtual void write_expr_cond_jump(BranchType p_type) override;
 	virtual void write_expr_cond_jump_end() override;
 	virtual void write_expr_cond_end() override;
 

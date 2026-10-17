@@ -446,12 +446,6 @@ void GDScriptByteCodeGenerator::write_expr_cond_jump_if(BranchType p_type, const
 	append(0);
 }
 
-void GDScriptByteCodeGenerator::write_expr_cond_jump(BranchType p_type) {
-	append_opcode(GDScriptFunction::OPCODE_JUMP);
-	expr_cond_jumps[p_type].push_back(opcodes.size());
-	append(0);
-}
-
 void GDScriptByteCodeGenerator::write_expr_cond_jump_end() {
 	append_opcode(GDScriptFunction::OPCODE_JUMP);
 	expr_cond_end_jumps.push_back(opcodes.size());

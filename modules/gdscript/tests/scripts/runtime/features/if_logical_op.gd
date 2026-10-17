@@ -1,194 +1,194 @@
+# `if` conditions with `and`/`or` are compiled into direct jumps instead of a temporary boolean.
+# Compare the branch taken against the value of the same expression evaluated outside of `if`.
+
+const TRUE_CONST = true
+const FALSE_CONST = false
+
+var calls: Array[String] = []
+
+
 func test():
-    print("=== One binary operator ===")
-    one()
-    print("=== Three binary operators ===")
-    three()
+	print("=== Two operands ===")
+	check(2, "a and b", func(v):
+		if v[0] and v[1]: return true
+		return false,
+		func(v): return v[0] and v[1])
+	check(2, "a or b", func(v):
+		if v[0] or v[1]: return true
+		return false,
+		func(v): return v[0] or v[1])
+
+	print("=== Three operands ===")
+	check(3, "a and b and c", func(v):
+		if v[0] and v[1] and v[2]: return true
+		return false,
+		func(v): return v[0] and v[1] and v[2])
+	check(3, "a or b or c", func(v):
+		if v[0] or v[1] or v[2]: return true
+		return false,
+		func(v): return v[0] or v[1] or v[2])
+	check(3, "a and b or c", func(v):
+		if v[0] and v[1] or v[2]: return true
+		return false,
+		func(v): return v[0] and v[1] or v[2])
+	check(3, "a or b and c", func(v):
+		if v[0] or v[1] and v[2]: return true
+		return false,
+		func(v): return v[0] or v[1] and v[2])
+	check(3, "a and (b or c)", func(v):
+		if v[0] and (v[1] or v[2]): return true
+		return false,
+		func(v): return v[0] and (v[1] or v[2]))
+	check(3, "(a or b) and c", func(v):
+		if (v[0] or v[1]) and v[2]: return true
+		return false,
+		func(v): return (v[0] or v[1]) and v[2])
+
+	print("=== Four operands ===")
+	check(4, "(a and b) and (c and d)", func(v):
+		if (v[0] and v[1]) and (v[2] and v[3]): return true
+		return false,
+		func(v): return (v[0] and v[1]) and (v[2] and v[3]))
+	check(4, "(a and b) or (c and d)", func(v):
+		if (v[0] and v[1]) or (v[2] and v[3]): return true
+		return false,
+		func(v): return (v[0] and v[1]) or (v[2] and v[3]))
+	check(4, "(a or b) and (c or d)", func(v):
+		if (v[0] or v[1]) and (v[2] or v[3]): return true
+		return false,
+		func(v): return (v[0] or v[1]) and (v[2] or v[3]))
+	check(4, "(a or b) or (c or d)", func(v):
+		if (v[0] or v[1]) or (v[2] or v[3]): return true
+		return false,
+		func(v): return (v[0] or v[1]) or (v[2] or v[3]))
+	check(4, "a or (b and (c or d))", func(v):
+		if v[0] or (v[1] and (v[2] or v[3])): return true
+		return false,
+		func(v): return v[0] or (v[1] and (v[2] or v[3])))
+	check(4, "not a and b or not (c or d)", func(v):
+		if not v[0] and v[1] or not (v[2] or v[3]): return true
+		return false,
+		func(v): return not v[0] and v[1] or not (v[2] or v[3]))
+
+	print("=== Elif chain ===")
+	elif_chain()
+
+	print("=== Short-circuit ===")
+	short_circuit()
+
+	print("=== Non-boolean operands ===")
+	non_boolean()
+
+	print("=== Temporaries and constants ===")
+	temporaries_and_constants()
 
 
-func one():
-    var fail = false
-
-    for i in 2**2:
-        var a : bool = i & 0x1 > 0
-        var b : bool = i & 0x2 > 0
-
-        var if_branch = false
-        var else_branch = false
-        if a and b:
-            if_branch = true
-        else:
-            else_branch = true
-
-        fail = fail or if_branch == else_branch or if_branch != (a and b)
-
-    prints("a and b:", "FAIL" if fail else "SUCCESS")
+# Runs both callables for every combination of `count` boolean inputs.
+func check(count: int, label: String, with_if: Callable, with_expr: Callable):
+	var fail := false
+	for i in 1 << count:
+		var v := []
+		for bit in count:
+			v.push_back(i & (1 << bit) != 0)
+		if with_if.call(v) != with_expr.call(v):
+			fail = true
+			prints("  mismatch for", v)
+	prints(label + ":", "FAIL" if fail else "SUCCESS")
 
 
-    fail = false
-    for i in 2**2:
-        var a : bool = i & 0x1 > 0
-        var b : bool = i & 0x2 > 0
+func classify(a: bool, b: bool, c: bool) -> int:
+	if a and b:
+		return 1
+	elif a or c:
+		return 2
+	elif b and not c:
+		return 3
+	else:
+		return 4
 
-        var if_branch = false
-        var else_branch = false
-        if a or b:
-            if_branch = true
-        else:
-            else_branch = true
 
-        fail = fail or if_branch == else_branch or if_branch != (a or b)
+func elif_chain():
+	var fail := false
+	for i in 8:
+		var a := i & 1 != 0
+		var b := i & 2 != 0
+		var c := i & 4 != 0
+		var expected := 1 if a and b else (2 if a or c else (3 if b and not c else 4))
+		if classify(a, b, c) != expected:
+			fail = true
+	prints("if/elif/else:", "FAIL" if fail else "SUCCESS")
 
-    prints("a or b:", "FAIL" if fail else "SUCCESS")
 
-func three():
-    var fail = false
+func value(p_name: String, p_value):
+	calls.push_back(p_name)
+	return p_value
 
-    for i in 2**4:
-        var a : bool = i & 0x1 > 0
-        var b : bool = i & 0x2 > 0
-        var c : bool = i & 0x4 > 0
-        var d : bool = i & 0x8 > 0
 
-        var if_branch = false
-        var else_branch = false
-        if (a and b) and (c and d):
-            if_branch = true
-        else:
-            else_branch = true
+func short_circuit():
+	calls.clear()
+	if value("a", false) and value("b", true):
+		calls.push_back("then")
+	else:
+		calls.push_back("else")
+	print(calls)
 
-        fail = fail or if_branch == else_branch or if_branch != ((a and b) and (c and d))
+	calls.clear()
+	if value("a", true) or value("b", false):
+		calls.push_back("then")
+	print(calls)
 
-    prints("(a and b) and (c and d):", "FAIL" if fail else "SUCCESS")
+	calls.clear()
+	if value("a", false) or value("b", true) and value("c", false) or value("d", true):
+		calls.push_back("then")
+	print(calls)
 
-    fail = false
+	calls.clear()
+	if (value("a", true) or value("b", true)) and (value("c", false) or value("d", false)):
+		calls.push_back("then")
+	else:
+		calls.push_back("else")
+	print(calls)
 
-    for i in 2**4:
-        var a : bool = i & 0x1 > 0
-        var b : bool = i & 0x2 > 0
-        var c : bool = i & 0x4 > 0
-        var d : bool = i & 0x8 > 0
 
-        var if_branch = false
-        var else_branch = false
-        if (a and b) and (c or d):
-            if_branch = true
-        else:
-            else_branch = true
+func non_boolean():
+	var values := [null, 0, 1, 0.0, -1.5, "", "x", [], [0], {}, Vector2.ZERO, Vector2.ONE, self, RefCounted.new()]
+	var fail := false
+	for x in values:
+		for y in values:
+			var taken_and := false
+			if x and y:
+				taken_and = true
+			var taken_or := false
+			if x or y:
+				taken_or = true
+			if taken_and != (x and y) or taken_or != (x or y):
+				fail = true
+				prints("  mismatch for", x, y)
+	prints("variants:", "FAIL" if fail else "SUCCESS")
 
-        fail = fail or if_branch == else_branch or if_branch != ((a and b) and (c or d))
 
-    prints("(a and b) and (c or d):", "FAIL" if fail else "SUCCESS")
+func get_items() -> Array:
+	return [1, 2, 3]
 
-    fail = false
 
-    for i in 2**4:
-        var a : bool = i & 0x1 > 0
-        var b : bool = i & 0x2 > 0
-        var c : bool = i & 0x4 > 0
-        var d : bool = i & 0x8 > 0
+func temporaries_and_constants():
+	var node := Node.new()
+	if get_items().size() > 2 and node.get_child_count() == 0 and get_items()[0] == 1:
+		print("calls and member access: SUCCESS")
+	else:
+		print("calls and member access: FAIL")
+	node.free()
 
-        var if_branch = false
-        var else_branch = false
-        if (a and b) or (c and d):
-            if_branch = true
-        else:
-            else_branch = true
-
-        fail = fail or if_branch == else_branch or if_branch != ((a and b) or (c and d))
-
-    prints("(a and b) or (c and d):", "FAIL" if fail else "SUCCESS")
-
-    fail = false
-
-    for i in 2**4:
-        var a : bool = i & 0x1 > 0
-        var b : bool = i & 0x2 > 0
-        var c : bool = i & 0x4 > 0
-        var d : bool = i & 0x8 > 0
-
-        var if_branch = false
-        var else_branch = false
-        if (a and b) or (c or d):
-            if_branch = true
-        else:
-            else_branch = true
-
-        fail = fail or if_branch == else_branch or if_branch != ((a and b) or (c or d))
-
-    prints("(a and b) or (c or d):", "FAIL" if fail else "SUCCESS")
-
-    fail = false
-
-    for i in 2**4:
-        var a : bool = i & 0x1 > 0
-        var b : bool = i & 0x2 > 0
-        var c : bool = i & 0x4 > 0
-        var d : bool = i & 0x8 > 0
-
-        var if_branch = false
-        var else_branch = false
-        if (a or b) and (c and d):
-            if_branch = true
-        else:
-            else_branch = true
-
-        fail = fail or if_branch == else_branch or if_branch != ((a or b) and (c and d))
-
-    prints("(a or b) and (c and d):", "FAIL" if fail else "SUCCESS")
-
-    fail = false
-
-    for i in 2**4:
-        var a : bool = i & 0x1 > 0
-        var b : bool = i & 0x2 > 0
-        var c : bool = i & 0x4 > 0
-        var d : bool = i & 0x8 > 0
-
-        var if_branch = false
-        var else_branch = false
-        if (a or b) and (c or d):
-            if_branch = true
-        else:
-            else_branch = true
-
-        fail = fail or if_branch == else_branch or if_branch != ((a or b) and (c or d))
-
-    prints("(a or b) and (c or d):", "FAIL" if fail else "SUCCESS")
-
-    fail = false
-
-    for i in 2**4:
-        var a : bool = i & 0x1 > 0
-        var b : bool = i & 0x2 > 0
-        var c : bool = i & 0x4 > 0
-        var d : bool = i & 0x8 > 0
-
-        var if_branch = false
-        var else_branch = false
-        if (a or b) or (c and d):
-            if_branch = true
-        else:
-            else_branch = true
-
-        fail = fail or if_branch == else_branch or if_branch != ((a or b) or (c and d))
-
-    prints("(a or b) or (c and d):", "FAIL" if fail else "SUCCESS")
-
-    fail = false
-
-    for i in 2**4:
-        var a : bool = i & 0x1 > 0
-        var b : bool = i & 0x2 > 0
-        var c : bool = i & 0x4 > 0
-        var d : bool = i & 0x8 > 0
-
-        var if_branch = false
-        var else_branch = false
-        if (a or b) or (c or d):
-            if_branch = true
-        else:
-            else_branch = true
-
-        fail = fail or if_branch == else_branch or if_branch != ((a or b) or (c or d))
-
-    prints("(a or b) or (c or d):", "FAIL" if fail else "SUCCESS")
+	var x := true
+	if TRUE_CONST and x:
+		print("constant left operand: SUCCESS")
+	else:
+		print("constant left operand: FAIL")
+	if FALSE_CONST or not x:
+		print("constant left operand (or): FAIL")
+	else:
+		print("constant left operand (or): SUCCESS")
+	if x and FALSE_CONST:
+		print("constant right operand: FAIL")
+	else:
+		print("constant right operand: SUCCESS")

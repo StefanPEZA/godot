@@ -1,13 +1,32 @@
 GDTEST_OK
-=== One binary operator ===
+=== Two operands ===
 a and b: SUCCESS
 a or b: SUCCESS
-=== Three binary operators ===
+=== Three operands ===
+a and b and c: SUCCESS
+a or b or c: SUCCESS
+a and b or c: SUCCESS
+a or b and c: SUCCESS
+a and (b or c): SUCCESS
+(a or b) and c: SUCCESS
+=== Four operands ===
 (a and b) and (c and d): SUCCESS
-(a and b) and (c or d): SUCCESS
 (a and b) or (c and d): SUCCESS
-(a and b) or (c or d): SUCCESS
-(a or b) and (c and d): SUCCESS
 (a or b) and (c or d): SUCCESS
-(a or b) or (c and d): SUCCESS
 (a or b) or (c or d): SUCCESS
+a or (b and (c or d)): SUCCESS
+not a and b or not (c or d): SUCCESS
+=== Elif chain ===
+if/elif/else: SUCCESS
+=== Short-circuit ===
+["a", "else"]
+["a", "then"]
+["a", "b", "c", "d", "then"]
+["a", "c", "d", "else"]
+=== Non-boolean operands ===
+variants: SUCCESS
+=== Temporaries and constants ===
+calls and member access: SUCCESS
+constant left operand: SUCCESS
+constant left operand (or): SUCCESS
+constant right operand: SUCCESS

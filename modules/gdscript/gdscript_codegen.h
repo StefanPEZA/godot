@@ -96,8 +96,6 @@ public:
 	// Writes a conditional jump for the type. The other case will fall-through.
 	// If TAKEN, jumps on p_condition = true, when NOT_TAKEN, jumps on p_condition = false.
 	virtual void write_expr_cond_jump_if(BranchType p_type, const Address &p_condition) = 0;
-	// Writes an unconditional jump. Useful to handle fall-throughs.
-	virtual void write_expr_cond_jump(BranchType p_type) = 0;
 	// Marks the end of the success block. Similar to `write_else`.
 	virtual void write_expr_cond_jump_end() = 0;
 	// Marks the end of the failure block. Similar to `write_endif`.
