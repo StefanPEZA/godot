@@ -224,7 +224,7 @@ void ResourceFormatLoader::_bind_methods() {
 
 // This should be robust enough to be called redundantly without issues.
 void ResourceLoader::LoadToken::clear() {
-	WorkerThreadPool::TaskID task_to_await = 0;
+	bool schedule_claim = false;
 
 	{
 		MutexLock thread_load_lock(thread_load_mutex);
@@ -232,14 +232,18 @@ void ResourceLoader::LoadToken::clear() {
 		DEV_ASSERT(user_rc == 0 && user_path.is_empty());
 
 		if (!local_path.is_empty()) {
+			WorkerThreadPool::TaskID task_to_claim = 0;
 			if (task_if_unregistered) {
+				if (task_if_unregistered->owns_task) {
+					task_to_claim = task_if_unregistered->task_id;
+				}
 				memdelete(task_if_unregistered);
 				task_if_unregistered = nullptr;
 			} else {
 				DEV_ASSERT(thread_load_tasks.has(local_path));
 				ThreadLoadTask &load_task = thread_load_tasks[local_path];
-				if (load_task.task_id && !load_task.awaited) {
-					task_to_await = load_task.task_id;
+				if (load_task.owns_task) {
+					task_to_claim = load_task.task_id;
 				}
 				// Removing a task which is still in progress would be catastrophic.
 				// Tokens must be alive until the task thread function is done.
@@ -247,24 +251,31 @@ void ResourceLoader::LoadToken::clear() {
 				thread_load_tasks.erase(local_path);
 			}
 			local_path.clear(); // Mark as already cleared.
-			if (task_to_await) {
-				for (KeyValue<String, ResourceLoader::ThreadLoadTask> &E : thread_load_tasks) {
-					if (E.value.task_id == task_to_await) {
-						task_to_await = 0;
-						break; // Same task is reused by nested loads, do not wait for completion here.
-					}
-				}
+
+			// The pool task released its token reference as its last step, so it is done or about to be.
+			// It can't always be awaited here: this may be that very task, or the loader mutex may be held.
+			if (task_to_claim) {
+				schedule_claim = tasks_to_claim.is_empty();
+				tasks_to_claim.push_back(task_to_claim);
 			}
 		}
 	}
 
-	// If task is unused, await it here, locally, now the token data is consistent.
-	if (task_to_await) {
-		int load_nesting_backup = load_nesting;
-		load_nesting = 0;
-		WorkerThreadPool::get_singleton()->wait_for_task_completion(task_to_await);
-		DEV_ASSERT(load_nesting == 0);
-		load_nesting = load_nesting_backup;
+	if (schedule_claim && MessageQueue::get_main_singleton()) {
+		MessageQueue::get_main_singleton()->push_callable(callable_mp_static(&ResourceLoader::_claim_finished_tasks));
+	}
+}
+
+void ResourceLoader::_claim_finished_tasks() {
+	LocalVector<WorkerThreadPool::TaskID> tasks;
+	{
+		MutexLock thread_load_lock(thread_load_mutex);
+		tasks = std::move(tasks_to_claim);
+		tasks_to_claim.clear();
+	}
+	// Only from the main thread (or at cleanup), which the pool never refuses to let wait.
+	for (WorkerThreadPool::TaskID task_id : tasks) {
+		WorkerThreadPool::get_singleton()->wait_for_task_completion(task_id);
 	}
 }
 
@@ -335,19 +346,27 @@ Ref<Resource> ResourceLoader::_load(const String &p_path, const String &p_origin
 // This implementation must allow re-entrancy for a task that started awaiting in a deeper stack frame.
 // The load task token must be manually re-referenced before this is called, which includes threaded runs.
 void ResourceLoader::_run_load_task(void *p_userdata) {
+	// Ends the run counted by the caller when this returns, after everything else (the token release included).
+	struct PendingRunDone {
+		~PendingRunDone() { pending_task_runs.decrement(); }
+	} pending_run_done;
+
 	ThreadLoadTask &load_task = *(ThreadLoadTask *)p_userdata;
 	int thread_index = WorkerThreadPool::get_singleton()->get_thread_index();
 	String thread_waiting_on_backup;
 
 	bool wait = false;
+	LoadToken *token_to_release = nullptr;
 	{
 		MutexLock thread_load_lock(thread_load_mutex);
 		if (cleaning_tasks) {
-			load_task.status = THREAD_LOAD_FAILED;
-			return;
-		}
-
-		if (load_task.started_load && load_task.thread_index != thread_index) {
+			// A task some thread is already running is finished by that thread. Marking it failed here
+			// would let clear_thread_load_tasks() free it while it is still running.
+			if (!load_task.started_load) {
+				load_task.status = THREAD_LOAD_FAILED;
+			}
+			token_to_release = load_task.load_token;
+		} else if (load_task.started_load && load_task.thread_index != thread_index) {
 			// If we were already waiting for task completion in a previous
 			// step make sure we don't clobber the old wait.
 			if (thread_waiting_on.has(thread_index)) {
@@ -360,6 +379,13 @@ void ResourceLoader::_run_load_task(void *p_userdata) {
 			load_task.started_load = true;
 			load_task.thread_index = thread_index;
 		}
+	}
+
+	if (token_to_release) {
+		if (token_to_release->unreference()) {
+			memdelete(token_to_release);
+		}
+		return;
 	}
 
 	ThreadLoadTask *curr_load_task_backup = curr_load_task;
@@ -497,15 +523,9 @@ void ResourceLoader::_run_load_task(void *p_userdata) {
 			curr_load_task = curr_load_task_backup;
 		}
 
-		if (cleaning_tasks) {
-			load_task.status = THREAD_LOAD_FAILED;
-			// Do not attempt to unreference the load token. Many things are
-			// tearing down concurrently and our task might be dead already. If it is
-			// the load token is already released.
-			return;
-		}
-
-		if (status != THREAD_LOAD_IN_PROGRESS) {
+		// When cleaning, stop waiting but leave the status to the thread running the task (see above).
+		// That thread holds its own reference, so the task is still alive here.
+		if (cleaning_tasks || status != THREAD_LOAD_IN_PROGRESS) {
 			LoadToken *token = load_task.load_token;
 
 			thread_load_mutex.lock();
@@ -644,39 +664,38 @@ void ResourceLoader::_run_load_task(void *p_userdata) {
 	}
 
 	if (cleaning_tasks) {
-		// If we are cleaning don't wake up yielders here.
-		// And don't unreference the load token, it will get destroyed
-		// with the task later.
-		load_task.status = THREAD_LOAD_FAILED;
-		thread_load_mutex.unlock();
-		return;
-	}
-
-	if (load_task.error != OK) {
+		// If we are cleaning don't wake up yielders here, clear_thread_load_tasks() does it.
+		// The rest of the task is finished as usual, the load token included.
 		load_task.status = THREAD_LOAD_FAILED;
 	} else {
-		load_task.status = THREAD_LOAD_LOADED;
+		if (load_task.error != OK) {
+			load_task.status = THREAD_LOAD_FAILED;
+		} else {
+			load_task.status = THREAD_LOAD_LOADED;
+		}
+
+		if (load_task.cond_var && load_task.need_wait) {
+			load_task.cond_var->notify_all();
+		}
+		load_task.need_wait = false;
+
+		if (!thread_waiting_on_backup.is_empty()) {
+			thread_waiting_on[thread_index] = thread_waiting_on_backup;
+		}
+
+		for (int tid : yielders) {
+			// Thundering herd, but not really an issue in practice. The
+			// number of threads in the WorkerThreadPool is bound and
+			// low.
+			WorkerThreadPool::get_singleton()->notify_yield_over(tid);
+		}
 	}
 
-	if (load_task.cond_var && load_task.need_wait) {
-		load_task.cond_var->notify_all();
-	}
-	load_task.need_wait = false;
-
-	if (!thread_waiting_on_backup.is_empty()) {
-		thread_waiting_on[thread_index] = thread_waiting_on_backup;
-	}
-
-	for (int tid : yielders) {
-		// Thundering herd, but not really an issue in practice. The
-		// number of threads in the WorkerThreadPool is bound and
-		// low.
-		WorkerThreadPool::get_singleton()->notify_yield_over(tid);
-	}
+	// Once the status is set and the mutex released, clear_thread_load_tasks() may free the task.
+	LoadToken *token = load_task.load_token;
+	const String local_path = load_task.local_path;
 
 	thread_load_mutex.unlock();
-
-	LoadToken *token = load_task.load_token;
 
 	if (load_nesting == 0) {
 		if (own_mq_override) {
@@ -687,7 +706,7 @@ void ResourceLoader::_run_load_task(void *p_userdata) {
 
 	curr_load_task = curr_load_task_backup;
 
-	print_verbose(vformat("Completed load for: '%s' remapped '%s' at thread %d", load_task.local_path, remapped_path, thread_index));
+	print_verbose(vformat("Completed load for: '%s' remapped '%s' at thread %d", local_path, remapped_path, thread_index));
 	if (token->unreference()) {
 		memdelete(token);
 	}
@@ -839,6 +858,7 @@ Ref<ResourceLoader::LoadToken> ResourceLoader::_load_start(const String &p_path,
 		// which includes before the thread start, it may happen that no one is grabbing
 		// the token anymore so it's released.
 		load_task_ptr->load_token->reference();
+		pending_task_runs.increment(); // Paired with the reference above, until _run_load_task() is done with it.
 
 		if (p_thread_mode == LOAD_THREAD_FROM_CURRENT) {
 			// The current thread may happen to be a thread from the pool.
@@ -850,6 +870,7 @@ Ref<ResourceLoader::LoadToken> ResourceLoader::_load_start(const String &p_path,
 			}
 		} else {
 			load_task_ptr->task_id = WorkerThreadPool::get_singleton()->add_native_task(&ResourceLoader::_run_load_task, load_task_ptr);
+			load_task_ptr->owns_task = true;
 		}
 	} // MutexLock(thread_load_mutex).
 
@@ -1071,24 +1092,20 @@ Ref<Resource> ResourceLoader::_load_complete_inner(LoadToken &p_load_token, Erro
 				LoadToken *token = load_task.load_token;
 				wtp_guard_token = token;
 				wtp_guard_token->reference();
+				pending_task_runs.increment(); // For the _run_load_task() below, counted while still locked.
 				// Loading thread is in the worker pool.
 				p_thread_load_lock.temp_unlock();
 
 				// The wtp won't let us wait on tasks that are older than us. But ResourceLoader has its own
 				// deadlock detection and prevention in _run_load_task(), rely on that instead.
+				// The pool task is not awaited here: it is claimed once the load is over (see LoadToken::clear()).
 				token->reference();
 				_run_load_task(&load_task);
 
 				p_thread_load_lock.temp_relock();
-				load_task.awaited = true;
-				// Mark nested loads with the same task id as awaited.
-				for (KeyValue<String, ResourceLoader::ThreadLoadTask> &E : thread_load_tasks) {
-					if (E.value.task_id == load_task.task_id) {
-						E.value.awaited = true;
-					}
-				}
 
-				DEV_ASSERT(load_task.status == THREAD_LOAD_FAILED || load_task.status == THREAD_LOAD_LOADED);
+				// When cleaning, another thread may still be running the task (it gets no result, see below).
+				DEV_ASSERT(cleaning_tasks || load_task.status == THREAD_LOAD_FAILED || load_task.status == THREAD_LOAD_LOADED);
 			} else if (load_task.need_wait) {
 				// Loading thread is main or user thread.
 				if (!load_task.cond_var) {
@@ -1621,7 +1638,9 @@ void ResourceLoader::clear_thread_load_tasks() {
 				}
 			}
 		}
-		if (none_running) {
+		// A status is not enough: a thread may still be in _run_load_task() (waiting, or finishing a task),
+		// or a pool task for a load already run elsewhere may not have started. Freeing the tasks under them would crash.
+		if (none_running && pending_task_runs.get() == 0) {
 			break;
 		}
 
@@ -1650,6 +1669,10 @@ void ResourceLoader::clear_thread_load_tasks() {
 	thread_load_tasks.clear();
 	thread_waiting_on.clear();
 	// yielders is already guaranteed to be empty now
+
+	thread_load_lock.temp_unlock();
+	_claim_finished_tasks();
+	thread_load_lock.temp_relock();
 
 	cleaning_tasks = false;
 }
@@ -1815,6 +1838,8 @@ HashMap<int, String> ResourceLoader::thread_waiting_on;
 LocalVector<int> ResourceLoader::yielders;
 
 bool ResourceLoader::cleaning_tasks = false;
+SafeNumeric<uint32_t> ResourceLoader::pending_task_runs;
+LocalVector<WorkerThreadPool::TaskID> ResourceLoader::tasks_to_claim;
 
 HashMap<String, ResourceLoader::LoadToken *> ResourceLoader::user_load_tokens;
 

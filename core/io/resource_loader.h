@@ -198,7 +198,7 @@ private:
 		ThreadLoadTask *parent_task = nullptr;
 		HashSet<String> sub_tasks;
 
-		bool awaited : 1; // If it's in the pool, this helps not awaiting from more than one dependent thread.
+		bool owns_task : 1; // task_id was added to the pool for this load (not inherited from the caller), so it must be claimed once.
 		bool need_wait : 1;
 		bool in_progress_check : 1; // Measure against recursion cycles in progress reporting. Cycles are not expected, but can happen due to how it's currently implemented.
 		bool use_sub_threads : 1;
@@ -214,7 +214,7 @@ private:
 		LocalVector<ResourceChangedConnection> resource_changed_connections;
 
 		ThreadLoadTask() :
-				awaited(false),
+				owns_task(false),
 				need_wait(true),
 				in_progress_check(false),
 				use_sub_threads(false),
@@ -236,6 +236,11 @@ private:
 	static HashMap<int, String> thread_waiting_on;
 	static LocalVector<int> yielders;
 	static bool cleaning_tasks;
+	// _run_load_task() calls given a token reference and not finished yet, including pool tasks not started yet.
+	static SafeNumeric<uint32_t> pending_task_runs;
+	// Pool tasks whose load is over, claimed on the main thread (the last token release can happen on the task itself).
+	static LocalVector<WorkerThreadPool::TaskID> tasks_to_claim;
+	static void _claim_finished_tasks();
 
 	static HashMap<String, LoadToken *> user_load_tokens;
 
