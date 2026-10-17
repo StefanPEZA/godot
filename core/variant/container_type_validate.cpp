@@ -33,8 +33,25 @@
 #include "core/variant/type_helpers.h"
 #include "core/variant/variant_utility.h"
 
+// `can_convert_strict()` allows some conversions that have no matching Variant constructor,
+// which containers have always rejected. Keep rejecting them, since `type_convert()` would accept them.
+static bool _is_container_convertible(Variant::Type p_from, Variant::Type p_to) {
+	switch (p_to) {
+		case Variant::COLOR:
+			return p_from != Variant::INT;
+		case Variant::TRANSFORM2D:
+			return p_from != Variant::TRANSFORM3D;
+		case Variant::TRANSFORM3D:
+			return p_from != Variant::TRANSFORM2D && p_from != Variant::BASIS && p_from != Variant::QUATERNION;
+		case Variant::RID:
+			return p_from != Variant::OBJECT;
+		default:
+			return true;
+	}
+}
+
 const Variant *ContainerTypeValidate::_internal_convert_variant(const Variant &p_variant, Variant &r_tmp_variant) const {
-	if (Variant::can_convert_strict(p_variant.get_type(), variant_type)) {
+	if (Variant::can_convert_strict(p_variant.get_type(), variant_type) && _is_container_convertible(p_variant.get_type(), variant_type)) {
 		r_tmp_variant = VariantUtilityFunctions::type_convert(p_variant, variant_type);
 		return &r_tmp_variant;
 	}

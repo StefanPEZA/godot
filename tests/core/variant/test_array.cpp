@@ -790,4 +790,76 @@ TEST_CASE("[Array] Test typed arrays") {
 	CHECK_EQ(arr3.get_typed_class_name(), "Node");
 }
 
+TEST_CASE("[Array] Typed array conversions") {
+	Array floats;
+	floats.set_typed(Variant::FLOAT, StringName(), Variant());
+	floats.push_back(3);
+	floats.append_array({ true, 2 });
+	REQUIRE_EQ(floats.size(), 3);
+	CHECK_EQ(floats[0].get_type(), Variant::FLOAT);
+	CHECK_EQ(floats[0], Variant(3.0));
+	CHECK_EQ(floats[1], Variant(1.0));
+	CHECK_EQ(floats[2], Variant(2.0));
+
+	Array ints;
+	ints.set_typed(Variant::INT, StringName(), Variant());
+	ints.push_back(2.7);
+	CHECK_EQ(ints[0].get_type(), Variant::INT);
+	CHECK_EQ(ints[0], Variant(2));
+
+	Array vectors;
+	vectors.set_typed(Variant::VECTOR2I, StringName(), Variant());
+	vectors.push_back(Vector2(1.5, -2.5));
+	CHECK_EQ(vectors[0], Variant(Vector2i(1, -2)));
+
+	Array names;
+	names.set_typed(Variant::STRING_NAME, StringName(), Variant());
+	names.push_back("name");
+	CHECK_EQ(names[0].get_type(), Variant::STRING_NAME);
+
+	Array colors;
+	colors.set_typed(Variant::COLOR, StringName(), Variant());
+	colors.push_back("#ff0000");
+	CHECK_EQ(colors[0], Variant(Color(1, 0, 0)));
+
+	Array packed;
+	packed.set_typed(Variant::PACKED_INT32_ARRAY, StringName(), Variant());
+	packed.push_back(Array({ 1, 2 }));
+	CHECK_EQ(packed[0], Variant(PackedInt32Array({ 1, 2 })));
+
+	Array transforms;
+	transforms.set_typed(Variant::TRANSFORM3D, StringName(), Variant());
+	transforms.push_back(Projection());
+	CHECK_EQ(transforms[0], Variant(Transform3D()));
+}
+
+TEST_CASE("[Array] Typed array rejects conversions without a constructor") {
+	// These are allowed by Variant::can_convert_strict() but have no matching constructor.
+	ERR_PRINT_OFF;
+	Array colors;
+	colors.set_typed(Variant::COLOR, StringName(), Variant());
+	colors.push_back(0xff0000ff);
+	CHECK(colors.is_empty());
+
+	Array transforms_2d;
+	transforms_2d.set_typed(Variant::TRANSFORM2D, StringName(), Variant());
+	transforms_2d.push_back(Transform3D());
+	CHECK(transforms_2d.is_empty());
+
+	Array transforms_3d;
+	transforms_3d.set_typed(Variant::TRANSFORM3D, StringName(), Variant());
+	transforms_3d.push_back(Transform2D());
+	transforms_3d.push_back(Basis());
+	transforms_3d.push_back(Quaternion());
+	CHECK(transforms_3d.is_empty());
+
+	Array rids;
+	rids.set_typed(Variant::RID, StringName(), Variant());
+	Object *object = memnew(Object);
+	rids.push_back(object);
+	CHECK(rids.is_empty());
+	memdelete(object);
+	ERR_PRINT_ON;
+}
+
 } // namespace TestArray
