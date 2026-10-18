@@ -139,7 +139,11 @@ GDScriptParserRef::~GDScriptParserRef() {
 
 	if (!abandoned) {
 		MutexLock lock(GDScriptCache::singleton->mutex);
-		GDScriptCache::singleton->parser_map.erase(path);
+		// Another thread may have replaced this parser while it was being destroyed (see `GDScriptCache::get_parser()`).
+		HashMap<String, GDScriptParserRef *>::Iterator E = GDScriptCache::singleton->parser_map.find(path);
+		if (E && E->value == this) {
+			GDScriptCache::singleton->parser_map.remove(E);
+		}
 	}
 }
 
@@ -199,8 +203,12 @@ void GDScriptCache::remove_script(const String &p_path) {
 
 	singleton->abandoned_parser_map.erase(p_path);
 
-	if (singleton->parser_map.has(p_path)) {
-		singleton->parser_map[p_path]->clear();
+	if (GDScriptParserRef **cached = singleton->parser_map.getptr(p_path)) {
+		// A parser that is being destroyed on another thread clears itself.
+		Ref<GDScriptParserRef> parser_ref = { *cached };
+		if (parser_ref.is_valid()) {
+			parser_ref->clear();
+		}
 	}
 
 	remove_parser(p_path);
@@ -217,13 +225,12 @@ Ref<GDScriptParserRef> GDScriptCache::get_parser(const String &p_path, GDScriptP
 		singleton->dependencies[p_owner].insert(p_path);
 		singleton->parser_inverse_dependencies[p_path].insert(p_owner);
 	}
-	if (singleton->parser_map.has(p_path)) {
-		ref = Ref<GDScriptParserRef>(singleton->parser_map[p_path]);
-		if (ref.is_null()) {
-			r_error = ERR_INVALID_DATA;
-			return ref;
-		}
-	} else {
+	if (GDScriptParserRef **cached = singleton->parser_map.getptr(p_path)) {
+		// The cached parser may have lost its last reference on another thread and still be in its destructor,
+		// which only erases it from the map after clearing the parser. Replace it with a fresh one in that case.
+		ref = Ref<GDScriptParserRef>(*cached);
+	}
+	if (ref.is_null()) {
 		String remapped_path = ResourceLoader::path_remap(p_path);
 		if (!FileAccess::exists(remapped_path)) {
 			r_error = ERR_FILE_NOT_FOUND;

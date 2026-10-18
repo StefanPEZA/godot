@@ -36,12 +36,10 @@
 
 #include "core/io/file_access.h"
 #include "core/io/resource_loader.h"
+#include "core/os/os.h"
+#include "core/os/thread.h"
 #include "tests/test_macros.h"
 #include "tests/test_utils.h"
-
-#ifdef TOOLS_ENABLED
-#include "core/os/os.h"
-#endif
 
 namespace GDScriptTests {
 
@@ -53,6 +51,19 @@ public:
 
 	static bool has_full(String p_path) {
 		return GDScriptCache::singleton->full_gdscript_cache.has(p_path);
+	}
+
+	static GDScriptParserRef *mapped_parser(const String &p_path) {
+		GDScriptParserRef **parser_ref = GDScriptCache::singleton->parser_map.getptr(p_path);
+		return parser_ref ? *parser_ref : nullptr;
+	}
+
+	static void lock() {
+		GDScriptCache::mutex.lock();
+	}
+
+	static void unlock() {
+		GDScriptCache::mutex.unlock();
 	}
 };
 
@@ -111,6 +122,50 @@ TEST_CASE("[Modules][GDScript] Loading keeps ResourceCache and GDScriptCache in 
 	CHECK(ResourceCache::has(path));
 	CHECK(!TestGDScriptCacheAccessor::has_shallow(path));
 	CHECK(TestGDScriptCacheAccessor::has_full(path));
+}
+
+TEST_CASE("[Modules][GDScript] GDScriptCache replaces a parser that is being destroyed on another thread") {
+	// A parser whose last reference is dropped stays in the cache until its destructor has cleared it.
+	// A thread that asks for the same path in that window must get a working parser, not an error.
+	GDScriptLanguage::get_singleton()->init();
+	const String path = TestUtils::get_temp_path("gdscript_parser_race_test.gd");
+
+	{
+		Ref<FileAccess> fa = FileAccess::open(path, FileAccess::ModeFlags::WRITE);
+		fa->store_string("extends RefCounted\n");
+		fa->close();
+	}
+
+	Error err = OK;
+	Ref<GDScriptParserRef> dying = GDScriptCache::get_parser(path, GDScriptParserRef::PARSED, err);
+	REQUIRE(err == OK);
+	REQUIRE(dying.is_valid());
+	GDScriptParserRef *dying_ptr = dying.ptr();
+
+	// Holding the cache lock stops the destructor on the other thread before it erases the parser from the cache.
+	TestGDScriptCacheAccessor::lock();
+	Thread thread;
+	thread.start([](void *p_ref) { static_cast<Ref<GDScriptParserRef> *>(p_ref)->unref(); }, &dying);
+	for (int i = 0; i < 5000 && dying_ptr->get_reference_count() > 0; i++) {
+		OS::get_singleton()->delay_usec(1000);
+	}
+	const bool was_dying = dying_ptr->get_reference_count() == 0 && TestGDScriptCacheAccessor::mapped_parser(path) == dying_ptr;
+
+	Error fresh_err = OK;
+	Ref<GDScriptParserRef> fresh = GDScriptCache::get_parser(path, GDScriptParserRef::PARSED, fresh_err);
+	TestGDScriptCacheAccessor::unlock();
+	thread.wait_to_finish();
+
+	REQUIRE(was_dying);
+	CHECK(fresh_err == OK);
+	CHECK(fresh.is_valid());
+	if (fresh.is_valid()) {
+		CHECK(fresh->get_status() == GDScriptParserRef::PARSED);
+		CHECK_MESSAGE(TestGDScriptCacheAccessor::mapped_parser(path) == fresh.ptr(), "The destroyed parser must not erase its replacement.");
+
+		fresh.unref();
+		CHECK(!GDScriptCache::has_parser(path));
+	}
 }
 
 TEST_CASE("[Modules][GDScript] Validate built-in API") {
