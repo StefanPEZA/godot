@@ -662,6 +662,12 @@ void RemoteDebugger::poll_events(bool p_is_idle) {
 		}
 	}
 
+	if (!p_is_idle && OS::get_singleton()->get_main_loop() == nullptr) {
+		// A script ran before the main loop (the SceneTree) exists, e.g. while the project theme loads. The scene
+		// debugger's handlers need the tree and would drop these messages: leave them queued for the first idle poll.
+		return;
+	}
+
 	flush_output();
 
 	_poll_messages();
