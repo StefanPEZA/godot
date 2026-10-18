@@ -36,6 +36,20 @@
 #include "gdscript_language_protocol.h"
 #include "gdscript_workspace.h"
 
+// A default value as shown in a symbol's detail. A NaN or infinite float has no JSON form (`to_json_string()` warns and writes null), so it is written as the GDScript constant.
+static String _default_value_text(const Variant &p_value) {
+	if (p_value.get_type() == Variant::FLOAT) {
+		const double value = p_value;
+		if (Math::is_nan(value)) {
+			return "NAN";
+		}
+		if (Math::is_inf(value)) {
+			return value < 0.0 ? "-INF" : "INF";
+		}
+	}
+	return p_value.to_json_string();
+}
+
 LSP::Position GodotPosition::to_lsp() const {
 	LSP::Position res;
 	res.line = line - 1;
@@ -211,7 +225,7 @@ void LSPParseResult::parse_class_symbol(const GDScriptParser::ClassNode *p_class
 					symbol.detail += ": " + m.get_datatype().to_string();
 				}
 				if (m.variable->initializer != nullptr && m.variable->initializer->is_constant) {
-					symbol.detail += " = " + m.variable->initializer->reduced_value.to_json_string();
+					symbol.detail += " = " + _default_value_text(m.variable->initializer->reduced_value);
 				}
 
 				symbol.documentation = m.variable->doc_data.description;
@@ -271,10 +285,10 @@ void LSPParseResult::parse_class_symbol(const GDScriptParser::ClassNode *p_class
 							}
 						}
 					} else {
-						value_text = default_value.to_json_string();
+						value_text = _default_value_text(default_value);
 					}
 				} else {
-					value_text = default_value.to_json_string();
+					value_text = _default_value_text(default_value);
 				}
 				if (!value_text.is_empty()) {
 					symbol.detail += " = " + value_text;
@@ -427,7 +441,7 @@ void LSPParseResult::parse_function_symbol(const GDScriptParser::FunctionNode *p
 			parameters += ": " + parameter->type_constraint.to_string();
 		}
 		if (parameter->initializer != nullptr) {
-			parameters += " = " + parameter->initializer->reduced_value.to_json_string();
+			parameters += " = " + _default_value_text(parameter->initializer->reduced_value);
 		}
 	}
 	if (p_func->is_vararg()) {
