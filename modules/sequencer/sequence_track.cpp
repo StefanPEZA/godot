@@ -112,6 +112,112 @@ Ref<SequenceClip> SequenceTrack::get_clip(int p_index) const {
 	return clips[p_index];
 }
 
+int SequenceTrack::find_clip_at(double p_time) const {
+	// Find the last clip that starts at or before the time.
+	int low = 0;
+	int high = clips.size();
+	while (low < high) {
+		const int mid = low + (high - low) / 2;
+		if (clips[mid]->get_start() <= p_time) {
+			low = mid + 1;
+		} else {
+			high = mid;
+		}
+	}
+	const int index = low - 1;
+	// Overlapping clips never contain one another, so no earlier clip can outlast this one.
+	if (index >= 0 && p_time < clips[index]->get_end()) {
+		return index;
+	}
+	return -1;
+}
+
+bool SequenceTrack::can_place_clip(int p_ignore_index, double p_start, double p_duration) const {
+	if (p_duration <= 0.0) {
+		return false;
+	}
+	const double end = p_start + p_duration;
+	const bool allows_overlap = _allows_overlap();
+
+	for (int i = 0; i < clips.size(); i++) {
+		if (i == p_ignore_index) {
+			continue;
+		}
+		const double other_start = clips[i]->get_start();
+		const double other_end = clips[i]->get_end();
+		if (p_start >= other_end || other_start >= end) {
+			continue; // Disjoint (half-open intervals, touching edges are fine).
+		}
+		if (!allows_overlap) {
+			return false;
+		}
+		if ((p_start <= other_start && end >= other_end) || (other_start <= p_start && other_end >= end)) {
+			return false; // One clip would contain the other.
+		}
+	}
+	if (!allows_overlap) {
+		return true;
+	}
+
+	// At most two clips at any instant: the count can only peak where a clip starts.
+	// Probe 0 is the start of the new clip, probe `i + 1` the start of clip `i`.
+	for (int probe = 0; probe <= clips.size(); probe++) {
+		if (probe > 0 && probe - 1 == p_ignore_index) {
+			continue;
+		}
+		const double time = probe == 0 ? p_start : clips[probe - 1]->get_start();
+		if (time < p_start || time >= end) {
+			continue;
+		}
+		int count = 1; // The new clip.
+		for (int i = 0; i < clips.size(); i++) {
+			if (i != p_ignore_index && clips[i]->get_start() <= time && time < clips[i]->get_end()) {
+				count++;
+			}
+		}
+		if (count > 2) {
+			return false;
+		}
+	}
+	return true;
+}
+
+Ref<SequenceClip> SequenceTrack::split_clip(int p_index, double p_time) {
+	ERR_FAIL_INDEX_V(p_index, clips.size(), Ref<SequenceClip>());
+	Ref<SequenceClip> left = clips[p_index];
+
+	const double old_start = left->get_start();
+	const double old_end = left->get_end();
+	const double left_duration = p_time - old_start;
+	const double right_duration = old_end - p_time;
+	if (left_duration < SequenceClip::MIN_DURATION || right_duration < SequenceClip::MIN_DURATION) {
+		return Ref<SequenceClip>();
+	}
+
+	Ref<SequenceClip> right = left->duplicate();
+	ERR_FAIL_COND_V(right.is_null(), Ref<SequenceClip>());
+	right->set_start(p_time);
+	right->set_duration(right_duration);
+
+	// Advance the right half's source position by the time it skipped.
+	if (SequenceAnimationClip *animation = Object::cast_to<SequenceAnimationClip>(right.ptr())) {
+		animation->set_offset(animation->get_offset() + left_duration * animation->get_speed());
+	} else if (SequenceSubSequenceClip *sub = Object::cast_to<SequenceSubSequenceClip>(right.ptr())) {
+		sub->set_offset(sub->get_offset() + left_duration * sub->get_speed());
+	} else if (SequenceAudioClip *audio = Object::cast_to<SequenceAudioClip>(right.ptr())) {
+		audio->set_offset(audio->get_offset() + left_duration);
+	}
+
+	// Shorten the left clip without the per-clip re-sort and `changed`: its start is unchanged,
+	// and add_clip() below emits `changed` once for the whole edit.
+	const Callable on_changed = callable_mp(this, &SequenceTrack::_clip_changed);
+	left->disconnect_changed(on_changed);
+	left->set_duration(left_duration);
+	left->connect_changed(on_changed);
+	add_clip(right); // Cannot be rejected: the duplicate has the same type as a clip already here.
+	return right;
+}
+
 void SequenceTrack::set_clips(const TypedArray<SequenceClip> &p_clips) {
 	for (const Ref<SequenceClip> &clip : clips) {
 		clip->disconnect_changed(callable_mp(this, &SequenceTrack::_clip_changed));
@@ -178,6 +284,50 @@ void SequenceAnimationTrack::set_mixer(const NodePath &p_mixer) {
 
 NodePath SequenceAnimationTrack::get_mixer() const {
 	return mixer;
+}
+
+// The ramp-in of a clip is replaced by the crossfade if an earlier clip overlaps its start.
+real_t SequenceAnimationTrack::_get_ramp_in(int p_index, double p_time) const {
+	const SequenceAnimationClip *clip = static_cast<const SequenceAnimationClip *>(clips[p_index].ptr());
+	if (p_index > 0 && clips[p_index - 1]->get_end() > clip->get_start()) {
+		return real_t(1);
+	}
+	const double blend = clip->get_blend_in();
+	return blend > 0.0 ? real_t(MIN((p_time - clip->get_start()) / blend, 1.0)) : real_t(1);
+}
+
+// The ramp-out of a clip is replaced by the crossfade if a later clip overlaps its end.
+real_t SequenceAnimationTrack::_get_ramp_out(int p_index, double p_time) const {
+	const SequenceAnimationClip *clip = static_cast<const SequenceAnimationClip *>(clips[p_index].ptr());
+	if (p_index + 1 < clips.size() && clips[p_index + 1]->get_start() < clip->get_end()) {
+		return real_t(1);
+	}
+	const double blend = clip->get_blend_out();
+	return blend > 0.0 ? real_t(MIN((clip->get_end() - p_time) / blend, 1.0)) : real_t(1);
+}
+
+int SequenceAnimationTrack::get_active_clips(double p_time, ActiveClip r_active[2]) const {
+	const int later = find_clip_at(p_time);
+	if (later < 0) {
+		return 0;
+	}
+
+	const int earlier = later - 1;
+	if (earlier >= 0 && clips[earlier]->get_end() > p_time) {
+		// Crossfade over the overlap. The later clip fades in, the earlier one is its complement.
+		const double overlap = clips[earlier]->get_end() - clips[later]->get_start();
+		const real_t fade = real_t(CLAMP((p_time - clips[later]->get_start()) / overlap, 0.0, 1.0));
+		// The outer edges still apply: the earlier clip's own ramp-in, the later clip's own ramp-out.
+		r_active[0].index = earlier;
+		r_active[0].weight = MIN(real_t(1) - fade, _get_ramp_in(earlier, p_time));
+		r_active[1].index = later;
+		r_active[1].weight = MIN(fade, _get_ramp_out(later, p_time));
+		return 2;
+	}
+
+	r_active[0].index = later;
+	r_active[0].weight = MIN(_get_ramp_in(later, p_time), _get_ramp_out(later, p_time));
+	return 1;
 }
 
 void SequenceAnimationTrack::_bind_methods() {
@@ -263,6 +413,23 @@ StringName SequenceEventTrack::get_key_name(int p_index) const {
 Array SequenceEventTrack::get_key_args(int p_index) const {
 	ERR_FAIL_INDEX_V(p_index, keys.size(), Array());
 	return keys[p_index].args;
+}
+
+void SequenceEventTrack::get_keys_in_range(double p_from_exclusive, double p_to_inclusive, LocalVector<int> &r_keys) const {
+	// Find the first key strictly after `p_from_exclusive`.
+	int low = 0;
+	int high = keys.size();
+	while (low < high) {
+		const int mid = low + (high - low) / 2;
+		if (keys[mid].time <= p_from_exclusive) {
+			low = mid + 1;
+		} else {
+			high = mid;
+		}
+	}
+	for (int i = low; i < keys.size() && keys[i].time <= p_to_inclusive; i++) {
+		r_keys.push_back(i);
+	}
 }
 
 void SequenceEventTrack::set_keys(const Array &p_keys) {

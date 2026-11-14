@@ -60,6 +60,13 @@ public:
 	int get_track_count() const;
 	Ref<SequenceTrack> get_track(int p_index) const;
 
+	// Rounds a time to the nearest frame: `round(t * frame_rate) / frame_rate`.
+	double snap_time(double p_time) const;
+
+	// Whether a sub-sequence clip, directly or through other sequences, leads back to this
+	// sequence (or into a cycle elsewhere).
+	bool has_cycle() const;
+
 	void set_tracks(const TypedArray<SequenceTrack> &p_tracks);
 	TypedArray<SequenceTrack> get_tracks() const;
 };

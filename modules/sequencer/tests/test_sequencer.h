@@ -91,4 +91,309 @@ TEST_CASE("[Sequencer] Event keys are sorted and sequence forwards changed") {
 	SIGNAL_UNWATCH(seq.ptr(), "changed");
 }
 
+TEST_CASE("[Sequencer] Animation clip local time") {
+	Ref<SequenceAnimationClip> c;
+	c.instantiate();
+	c->set_start(2.0);
+	c->set_duration(4.0);
+	c->set_offset(0.5);
+	c->set_speed(2.0);
+	CHECK(c->get_local_time(3.0, 10.0, false) == doctest::Approx(2.5));
+	CHECK(c->get_local_time(5.9, 3.0, false) == doctest::Approx(3.0)); // Clamped.
+	CHECK(c->get_local_time(5.0, 3.0, true) == doctest::Approx(0.5)); // 6.5 wrapped by 3.
+}
+
+TEST_CASE("[Sequencer] Sub-sequence local time uses speed, audio does not") {
+	Ref<SequenceSubSequenceClip> sub;
+	sub.instantiate();
+	sub->set_start(2.0);
+	sub->set_offset(1.0);
+	sub->set_speed(2.0);
+	CHECK(sub->get_local_time(3.0) == doctest::Approx(3.0));
+
+	Ref<SequenceAudioClip> audio;
+	audio.instantiate();
+	audio->set_start(2.0);
+	audio->set_offset(1.0);
+	CHECK(audio->get_local_time(3.0) == doctest::Approx(2.0));
+}
+
+TEST_CASE("[Sequencer] Lookup boundaries") {
+	Ref<SequenceCameraCutTrack> track;
+	track.instantiate();
+	Ref<SequenceCameraCutClip> clip;
+	clip.instantiate();
+	clip->set_start(1.0);
+	clip->set_duration(2.0);
+	track->add_clip(clip);
+	CHECK(track->find_clip_at(0.999) == -1);
+	CHECK(track->find_clip_at(1.0) == 0);
+	CHECK(track->find_clip_at(2.999) == 0);
+	CHECK(track->find_clip_at(3.0) == -1);
+
+	Ref<SequenceCameraCutTrack> empty;
+	empty.instantiate();
+	CHECK(empty->find_clip_at(1.0) == -1);
+}
+
+TEST_CASE("[Sequencer] Lookup with overlap returns the later clip") {
+	Ref<SequenceAnimationTrack> track;
+	track.instantiate();
+	Ref<SequenceAnimationClip> a, b;
+	a.instantiate();
+	b.instantiate();
+	a->set_start(0.0);
+	a->set_duration(4.0);
+	b->set_start(3.0);
+	b->set_duration(4.0);
+	track->add_clip(a);
+	track->add_clip(b);
+	CHECK(track->find_clip_at(2.9) == 0);
+	CHECK(track->find_clip_at(3.5) == 1);
+	CHECK(track->find_clip_at(4.0) == 1);
+	CHECK(track->find_clip_at(7.0) == -1);
+}
+
+TEST_CASE("[Sequencer] Blend weights") {
+	Ref<SequenceAnimationTrack> track;
+	track.instantiate();
+	Ref<SequenceAnimationClip> a;
+	a.instantiate();
+	a->set_start(0.0);
+	a->set_duration(4.0);
+	a->set_blend_in(1.0);
+	a->set_blend_out(2.0);
+	track->add_clip(a);
+
+	SequenceAnimationTrack::ActiveClip active[2];
+	CHECK(track->get_active_clips(-0.5, active) == 0);
+	CHECK(track->get_active_clips(4.0, active) == 0);
+	CHECK(track->get_active_clips(0.5, active) == 1);
+	CHECK(active[0].index == 0);
+	CHECK(active[0].weight == doctest::Approx(0.5));
+	CHECK(track->get_active_clips(2.0, active) == 1);
+	CHECK(active[0].weight == doctest::Approx(1.0));
+	CHECK(track->get_active_clips(3.0, active) == 1);
+	CHECK(active[0].weight == doctest::Approx(0.5));
+
+	// Zero blend times mean full weight right at the start.
+	a->set_blend_in(0.0);
+	a->set_blend_out(0.0);
+	CHECK(track->get_active_clips(0.0, active) == 1);
+	CHECK(active[0].weight == doctest::Approx(1.0));
+
+	// Two overlapping clips crossfade linearly and sum to exactly 1.
+	Ref<SequenceAnimationClip> b;
+	b.instantiate();
+	b->set_start(3.0);
+	b->set_duration(4.0);
+	track->add_clip(b);
+	CHECK(track->get_active_clips(3.25, active) == 2);
+	CHECK(active[0].index == 0);
+	CHECK(active[0].weight == doctest::Approx(0.75));
+	CHECK(active[1].index == 1);
+	CHECK(active[1].weight == doctest::Approx(0.25));
+	for (const double t : { 3.0, 3.1, 3.5, 3.999 }) {
+		CHECK(track->get_active_clips(t, active) == 2);
+		CHECK(active[0].weight + active[1].weight == 1.0f);
+	}
+	// After the overlap only the later clip remains.
+	CHECK(track->get_active_clips(4.5, active) == 1);
+	CHECK(active[0].index == 1);
+	CHECK(active[0].weight == doctest::Approx(1.0));
+}
+
+TEST_CASE("[Sequencer] Crossfade overrides the shared blend edge only") {
+	Ref<SequenceAnimationTrack> track;
+	track.instantiate();
+	Ref<SequenceAnimationClip> a, b;
+	a.instantiate();
+	b.instantiate();
+	a->set_start(0.0);
+	a->set_duration(4.0);
+	a->set_blend_in(1.0);
+	a->set_blend_out(3.0); // Overridden by the crossfade.
+	b->set_start(3.0);
+	b->set_duration(4.0);
+	b->set_blend_in(3.0); // Overridden by the crossfade.
+	b->set_blend_out(1.0);
+	track->add_clip(a);
+	track->add_clip(b);
+
+	SequenceAnimationTrack::ActiveClip active[2];
+	// Before the overlap A is lone: its own blend_out does not dip the weight.
+	CHECK(track->get_active_clips(2.0, active) == 1);
+	CHECK(active[0].weight == doctest::Approx(1.0));
+	// Outer edges still apply: A's blend_in at its start, B's blend_out at its end.
+	CHECK(track->get_active_clips(0.5, active) == 1);
+	CHECK(active[0].weight == doctest::Approx(0.5));
+	CHECK(track->get_active_clips(6.5, active) == 1);
+	CHECK(active[0].index == 1);
+	CHECK(active[0].weight == doctest::Approx(0.5));
+	// Right after the overlap B is at full weight despite its long blend_in.
+	CHECK(track->get_active_clips(4.5, active) == 1);
+	CHECK(active[0].weight == doctest::Approx(1.0));
+	// Inside the overlap the plain crossfade applies and sums to 1.
+	CHECK(track->get_active_clips(3.5, active) == 2);
+	CHECK(active[0].weight + active[1].weight == 1.0f);
+}
+
+TEST_CASE("[Sequencer] Placement and split") {
+	Ref<SequenceCameraCutTrack> cuts;
+	cuts.instantiate();
+	Ref<SequenceCameraCutClip> cut;
+	cut.instantiate();
+	cut->set_start(0.0);
+	cut->set_duration(2.0);
+	cuts->add_clip(cut);
+	CHECK_FALSE(cuts->can_place_clip(-1, 1.0, 2.0));
+	CHECK(cuts->can_place_clip(-1, 2.0, 1.0)); // Touching edges are allowed.
+	CHECK(cuts->can_place_clip(0, 1.0, 2.0)); // The ignored clip is the one being moved.
+
+	Ref<SequenceAnimationTrack> track;
+	track.instantiate();
+	Ref<SequenceAnimationClip> a, b;
+	a.instantiate();
+	b.instantiate();
+	a->set_start(0.0);
+	a->set_duration(4.0);
+	b->set_start(3.0);
+	b->set_duration(4.0);
+	track->add_clip(a);
+	track->add_clip(b);
+	CHECK_FALSE(track->can_place_clip(-1, 3.5, 1.0)); // Third overlap.
+	CHECK_FALSE(track->can_place_clip(-1, 3.5, 5.0)); // Third overlap.
+	CHECK(track->can_place_clip(-1, 7.0, 1.0));
+	CHECK_FALSE(track->can_place_clip(-1, 1.0, 1.0)); // Fully inside A.
+	CHECK_FALSE(track->can_place_clip(-1, 0.0, 5.0)); // Fully contains A.
+	CHECK(track->can_place_clip(1, 4.0, 3.0)); // Moving B right after A.
+	CHECK(track->can_place_clip(1, 2.0, 4.0)); // Trimming B to overlap A more is still two clips.
+
+	// Split an animation clip: playback is unchanged on both halves.
+	Ref<SequenceAnimationTrack> split_track;
+	split_track.instantiate();
+	Ref<SequenceAnimationClip> clip;
+	clip.instantiate();
+	clip->set_animation("walk");
+	clip->set_start(2.0);
+	clip->set_duration(4.0);
+	clip->set_offset(1.0);
+	clip->set_speed(2.0);
+	split_track->add_clip(clip);
+
+	Ref<SequenceAnimationClip> right = split_track->split_clip(0, 3.0);
+	REQUIRE(right.is_valid());
+	CHECK(split_track->get_clip_count() == 2);
+	CHECK(split_track->get_clip(0) == clip);
+	CHECK(split_track->get_clip(1) == right);
+	CHECK(clip->get_start() == doctest::Approx(2.0));
+	CHECK(clip->get_duration() == doctest::Approx(1.0));
+	CHECK(right->get_start() == doctest::Approx(3.0));
+	CHECK(right->get_duration() == doctest::Approx(3.0));
+	CHECK(right->get_offset() == doctest::Approx(3.0));
+	CHECK(right->get_speed() == doctest::Approx(2.0));
+	CHECK(right->get_animation() == StringName("walk"));
+	CHECK(right->get_local_time(3.0, 100.0, false) == doctest::Approx(clip->get_local_time(3.0, 100.0, false)));
+
+	// A split is exactly invertible: remove the right half, restore the left duration.
+	split_track->remove_clip(1);
+	clip->set_duration(4.0);
+	CHECK(split_track->get_clip_count() == 1);
+	CHECK(clip->get_start() == 2.0);
+	CHECK(clip->get_duration() == 4.0);
+
+	// Nothing changes when the time is not strictly inside the clip.
+	CHECK(split_track->split_clip(0, 2.0).is_null());
+	CHECK(split_track->split_clip(0, 6.0).is_null());
+	CHECK(split_track->split_clip(0, 1.0).is_null());
+	CHECK(split_track->split_clip(0, 7.0).is_null());
+	ERR_PRINT_OFF;
+	CHECK(split_track->split_clip(5, 3.0).is_null());
+	ERR_PRINT_ON;
+	CHECK(split_track->get_clip_count() == 1);
+	CHECK(clip->get_duration() == 4.0);
+
+	// Audio clips have no speed: the offset advances at 1x.
+	Ref<SequenceAudioTrack> audio_track;
+	audio_track.instantiate();
+	Ref<SequenceAudioClip> audio;
+	audio.instantiate();
+	audio->set_start(1.0);
+	audio->set_duration(4.0);
+	audio->set_offset(0.5);
+	audio_track->add_clip(audio);
+	Ref<SequenceAudioClip> audio_right = audio_track->split_clip(0, 2.5);
+	REQUIRE(audio_right.is_valid());
+	CHECK(audio_right->get_offset() == doctest::Approx(2.0));
+	CHECK(audio_right->get_start() == doctest::Approx(2.5));
+	CHECK(audio_right->get_duration() == doctest::Approx(2.5));
+}
+
+TEST_CASE("[Sequencer] Event range, snapping, cycles") {
+	Ref<SequenceEventTrack> events;
+	events.instantiate();
+	events->add_key(1.0, "a");
+	events->add_key(2.0, "b");
+	events->add_key(3.0, "c");
+
+	LocalVector<int> keys;
+	events->get_keys_in_range(1.0, 3.0, keys);
+	REQUIRE(keys.size() == 2);
+	CHECK(keys[0] == 1);
+	CHECK(keys[1] == 2);
+
+	keys.clear();
+	events->get_keys_in_range(3.0, 3.0, keys);
+	CHECK(keys.size() == 0);
+
+	keys.clear();
+	events->get_keys_in_range(0.0, 1.0, keys);
+	REQUIRE(keys.size() == 1);
+	CHECK(keys[0] == 0);
+
+	// Appends into the caller's vector without clearing it.
+	events->get_keys_in_range(1.0, 2.0, keys);
+	CHECK(keys.size() == 2);
+
+	Ref<Sequence> seq;
+	seq.instantiate();
+	seq->set_frame_rate(30.0);
+	CHECK(seq->snap_time(0.049) == doctest::Approx(1.0 / 30.0));
+	CHECK(seq->snap_time(0.0) == doctest::Approx(0.0));
+
+	Ref<Sequence> a, b;
+	a.instantiate();
+	b.instantiate();
+	Ref<SequenceSubSequenceTrack> track_a, track_b;
+	track_a.instantiate();
+	track_b.instantiate();
+	a->add_track(track_a);
+	b->add_track(track_b);
+	Ref<SequenceSubSequenceClip> a_to_b, b_to_a;
+	a_to_b.instantiate();
+	b_to_a.instantiate();
+	a_to_b->set_sequence(b);
+	track_a->add_clip(a_to_b);
+
+	CHECK_FALSE(a->has_cycle()); // A -> B only.
+
+	b_to_a->set_sequence(a);
+	track_b->add_clip(b_to_a);
+	CHECK(a->has_cycle()); // A -> B -> A.
+	CHECK(b->has_cycle());
+
+	// Break the reference cycles so the resources are freed.
+	track_a->remove_clip(0);
+	track_b->remove_clip(0);
+	CHECK_FALSE(a->has_cycle());
+
+	// Self-reference.
+	Ref<SequenceSubSequenceClip> self_clip;
+	self_clip.instantiate();
+	self_clip->set_sequence(a);
+	track_a->add_clip(self_clip);
+	CHECK(a->has_cycle());
+	track_a->remove_clip(0);
+}
+
 } // namespace TestSequencer

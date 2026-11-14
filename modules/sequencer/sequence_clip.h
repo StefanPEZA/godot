@@ -50,6 +50,9 @@ protected:
 	static void _bind_methods();
 
 public:
+	// The shortest duration a clip can have.
+	static constexpr double MIN_DURATION = 0.001;
+
 	void set_start(double p_start);
 	double get_start() const;
 
@@ -99,6 +102,10 @@ public:
 
 	void set_blend_out(double p_blend_out);
 	double get_blend_out() const;
+
+	// Position in the source animation at sequence time `p_time`: `offset + (t - start) * speed`.
+	// Wraps if the source loops, otherwise clamps to `[0, p_source_length]`.
+	double get_local_time(double p_time, double p_source_length, bool p_source_loops) const;
 };
 
 class SequenceAudioClip : public SequenceClip {
@@ -120,6 +127,9 @@ public:
 
 	void set_volume_db(float p_volume_db);
 	float get_volume_db() const;
+
+	// Position in the stream at sequence time `p_time`: `offset + (t - start)`.
+	double get_local_time(double p_time) const;
 
 	// Out of line: `Ref<AudioStream>` needs the complete type to be destroyed.
 	SequenceAudioClip();
@@ -145,6 +155,9 @@ public:
 
 	void set_speed(double p_speed);
 	double get_speed() const;
+
+	// Position in the sub-sequence at sequence time `p_time`: `offset + (t - start) * speed`.
+	double get_local_time(double p_time) const;
 
 	// Out of line: `Ref<Sequence>` needs the complete type to be destroyed, and
 	// sequence.h includes this header.

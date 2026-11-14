@@ -32,6 +32,7 @@
 
 #include "sequence_clip.h"
 
+#include "core/templates/local_vector.h"
 #include "core/variant/typed_array.h"
 
 // A lane of clips. The clip list is kept sorted by start time (stable for equal starts);
@@ -42,16 +43,22 @@ class SequenceTrack : public Resource {
 
 	String track_name;
 	bool enabled = true;
-	Vector<Ref<SequenceClip>> clips;
 
 	void _clip_changed();
 	void _sort_clips();
 
 protected:
+	// Sorted by start. Subclasses read it directly so evaluation does no refcounting.
+	Vector<Ref<SequenceClip>> clips;
+
 	static void _bind_methods();
 
 	// Whether this track can hold clips of the given type.
 	virtual bool _accepts_clip(const Ref<SequenceClip> &p_clip) const = 0;
+
+	// Whether two clips may overlap in time (at most two at any instant, neither containing
+	// the other). Tracks that return false allow no overlap at all.
+	virtual bool _allows_overlap() const { return false; }
 
 public:
 	void set_track_name(const String &p_name);
@@ -65,6 +72,23 @@ public:
 	void remove_clip(int p_index);
 	int get_clip_count() const;
 	Ref<SequenceClip> get_clip(int p_index) const;
+
+	// Binary search. A clip covers `[start, end)`. Returns -1 if none does; if two clips
+	// overlap at the time, returns the later-starting one. Does not allocate.
+	int find_clip_at(double p_time) const;
+
+	// Whether a clip spanning `[p_start, p_start + p_duration)` fits in the track. The clip at
+	// `p_ignore_index` (the one being moved or trimmed, or -1 for a new clip) is not counted.
+	// Touching edges are allowed.
+	bool can_place_clip(int p_ignore_index, double p_start, double p_duration) const;
+
+	// Cuts the clip at `p_index` in two at `p_time` and returns the new right half, which is
+	// inserted into the track. The left clip keeps its start and gets the shortened duration.
+	// Playback is unchanged: the right half's offset is advanced by the time it skipped.
+	// Returns null and changes nothing if `p_time` is not strictly inside the clip (or would
+	// leave either half shorter than the minimum duration). To undo, remove the returned clip
+	// and restore the left clip's duration.
+	Ref<SequenceClip> split_clip(int p_index, double p_time);
 
 	void set_clips(const TypedArray<SequenceClip> &p_clips);
 	TypedArray<SequenceClip> get_clips() const;
@@ -82,13 +106,29 @@ class SequenceAnimationTrack : public SequenceTrack {
 
 	NodePath mixer;
 
+	real_t _get_ramp_in(int p_index, double p_time) const;
+	real_t _get_ramp_out(int p_index, double p_time) const;
+
 protected:
 	static void _bind_methods();
 	virtual bool _accepts_clip(const Ref<SequenceClip> &p_clip) const override;
+	virtual bool _allows_overlap() const override { return true; }
 
 public:
+	struct ActiveClip {
+		int index = -1;
+		real_t weight = 0;
+	};
+
 	void set_mixer(const NodePath &p_mixer);
 	NodePath get_mixer() const;
+
+	// Fills `r_active` with the clips playing at `p_time` and returns how many (0, 1 or 2).
+	// With two, `r_active[0]` is the earlier clip and `r_active[1]` the later one, and the
+	// weights crossfade linearly over the overlap and sum to exactly 1. A lone clip's weight
+	// is `min(ramp_in, ramp_out, 1)`, where a zero blend time means 1. The crossfade replaces
+	// the blend of the shared edge only. Does not allocate.
+	int get_active_clips(double p_time, ActiveClip r_active[2]) const;
 };
 
 class SequenceAudioTrack : public SequenceTrack {
@@ -137,6 +177,10 @@ public:
 	double get_key_time(int p_index) const;
 	StringName get_key_name(int p_index) const;
 	Array get_key_args(int p_index) const;
+
+	// Appends the indices of the keys in `(p_from_exclusive, p_to_inclusive]` to `r_keys`
+	// (the caller clears it). Binary search for the start; does not allocate by itself.
+	void get_keys_in_range(double p_from_exclusive, double p_to_inclusive, LocalVector<int> &r_keys) const;
 
 	// Storage form: an array of dictionaries with "time", "name" and "args".
 	void set_keys(const Array &p_keys);

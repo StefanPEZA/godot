@@ -37,7 +37,6 @@
 
 namespace {
 
-constexpr double MIN_DURATION = 0.001;
 constexpr double MIN_SPEED = 0.001;
 
 // Replaces `r_value` with `p_new_value`; returns whether it actually changed.
@@ -163,6 +162,14 @@ double SequenceAnimationClip::get_blend_out() const {
 	return blend_out;
 }
 
+double SequenceAnimationClip::get_local_time(double p_time, double p_source_length, bool p_source_loops) const {
+	const double local = offset + (p_time - get_start()) * speed;
+	if (p_source_loops) {
+		return p_source_length > 0.0 ? Math::fposmod(local, p_source_length) : 0.0;
+	}
+	return CLAMP(local, 0.0, MAX(p_source_length, 0.0));
+}
+
 void SequenceAnimationClip::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_animation", "animation"), &SequenceAnimationClip::set_animation);
 	ClassDB::bind_method(D_METHOD("get_animation"), &SequenceAnimationClip::get_animation);
@@ -218,6 +225,10 @@ float SequenceAudioClip::get_volume_db() const {
 	return volume_db;
 }
 
+double SequenceAudioClip::get_local_time(double p_time) const {
+	return offset + (p_time - get_start());
+}
+
 void SequenceAudioClip::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_stream", "stream"), &SequenceAudioClip::set_stream);
 	ClassDB::bind_method(D_METHOD("get_stream"), &SequenceAudioClip::get_stream);
@@ -267,6 +278,10 @@ void SequenceSubSequenceClip::set_speed(double p_speed) {
 
 double SequenceSubSequenceClip::get_speed() const {
 	return speed;
+}
+
+double SequenceSubSequenceClip::get_local_time(double p_time) const {
+	return offset + (p_time - get_start()) * speed;
 }
 
 void SequenceSubSequenceClip::_bind_methods() {

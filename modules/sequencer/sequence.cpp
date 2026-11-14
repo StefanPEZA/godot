@@ -32,11 +32,36 @@
 
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
+#include "core/templates/hash_set.h"
 
 namespace {
 
 constexpr double MIN_LENGTH = 0.001;
 constexpr double MIN_FRAME_RATE = 1.0;
+
+// Depth-first search through the sub-sequence clips. `r_path` holds the sequences on the
+// current path, `r_done` the ones already fully explored without finding a cycle.
+bool find_cycle(const Sequence *p_sequence, HashSet<const Sequence *> &r_path, HashSet<const Sequence *> &r_done) {
+	if (r_path.has(p_sequence)) {
+		return true;
+	}
+	if (r_done.has(p_sequence)) {
+		return false;
+	}
+	r_path.insert(p_sequence);
+	for (int i = 0; i < p_sequence->get_track_count(); i++) {
+		const Ref<SequenceTrack> track = p_sequence->get_track(i);
+		for (int j = 0; j < track->get_clip_count(); j++) {
+			const SequenceSubSequenceClip *clip = Object::cast_to<SequenceSubSequenceClip>(track->get_clip(j).ptr());
+			if (clip && clip->get_sequence().is_valid() && find_cycle(clip->get_sequence().ptr(), r_path, r_done)) {
+				return true;
+			}
+		}
+	}
+	r_path.erase(p_sequence);
+	r_done.insert(p_sequence);
+	return false;
+}
 
 } // namespace
 
@@ -68,6 +93,16 @@ void Sequence::set_frame_rate(double p_frame_rate) {
 
 double Sequence::get_frame_rate() const {
 	return frame_rate;
+}
+
+double Sequence::snap_time(double p_time) const {
+	return Math::round(p_time * frame_rate) / frame_rate;
+}
+
+bool Sequence::has_cycle() const {
+	HashSet<const Sequence *> path;
+	HashSet<const Sequence *> done;
+	return find_cycle(this, path, done);
 }
 
 void Sequence::add_track(const Ref<SequenceTrack> &p_track, int p_position) {
