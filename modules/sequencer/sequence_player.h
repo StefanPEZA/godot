@@ -75,7 +75,9 @@ private:
 		// whole evaluation: _evaluate() verifies every mixer (rebinding if one is gone) before
 		// the walk, and only _rebind() frees mixers.
 		SequenceMixer *mixer = nullptr;
-		int last_clip = -1; // Free for per-track playback state (Task 6: audio, cuts).
+		// Per-track playback state. Animation tracks: the later clip active on the previous
+		// evaluation, or -1 (see _evaluate_animation_track()). Free for Task 6's audio/cut tracks.
+		int last_clip = -1;
 		bool warned = false; // Free for "warn once per bind" (Task 6).
 	};
 
@@ -96,7 +98,9 @@ private:
 		uint32_t order = 0;
 		ObjectID track; // A SequenceEventTrack.
 		int key = -1;
-		double key_time = 0.0; // Local time, to re-validate `key` after a handler ran.
+		// Local time and name, to re-validate `key` after a handler ran.
+		double key_time = 0.0;
+		StringName name;
 
 		bool operator<(const PendingEvent &p_other) const {
 			return time < p_other.time || (time == p_other.time && order < p_other.order);
@@ -114,7 +118,8 @@ private:
 	double current_time = 0.0;
 	bool playing = false;
 	// Whether a play() resuming at 0 is a start (keys at 0 fire): true until playback begins,
-	// and again after stop(). A pause at 0 clears it, so resuming does not fire them twice.
+	// and again after stop() or a seek that lands at 0. A pause at 0 does not set it, so
+	// resuming does not fire them twice.
 	bool at_start = true;
 	// Bumped by every evaluation and transport change (play, stop, seek, set_sequence; not
 	// pause). Code that emits a signal compares it afterwards: if a handler changed it, the
@@ -150,12 +155,23 @@ private:
 	// Applies the scene state of one sequence for the step `(p_prev, p_time]` (local times) and
 	// recurses into active sub-sequence clips with the same root node: the child's time is
 	// the clip's local time, its previous time is mapped the same way after clamping into the
-	// clip. Lookups use `MIN(p_time, length - CMP_EPSILON)`, so the final frame still finds a
-	// clip that ends at the sequence's length. Currently pushes the animation instances into
+	// clip (at most its end). Two times are used: clip lookups and weights use the lookup time
+	// `MIN(p_time, length - CMP_EPSILON)`, so the final frame still finds a clip that ends at
+	// the sequence's length (and its weight is not the 0 of its true end); local times of
+	// non-looping animations and of sub-sequences use the true time clamped to the clip end,
+	// so they land exactly on their last frame. Currently pushes the animation instances into
 	// the mixers (applied by the caller once the whole tree is walked); per-track state such
 	// as audio (Task 6) belongs here too. Does not allocate and runs no user code.
 	void _evaluate_sequence(const Ref<Sequence> &p_sequence, double p_prev, double p_time, bool p_seeked, int p_depth);
-	void _evaluate_animation_track(const SequenceAnimationTrack *p_track, double p_prev, double p_time, bool p_seeked);
+	// Pushes the active clips of one animation track. In continuous playback, a clip left
+	// during the step with no clip of the track active now is pushed once at its end, so a
+	// frame that jumps past the end still applies the final pose and the keys up to the end.
+	// Uses TrackBinding::last_clip (the later active clip of the previous evaluation, or -1).
+	void _evaluate_animation_track(const SequenceAnimationTrack *p_track, double p_prev, double p_lookup_time, double p_time, bool p_seeked);
+	// Pushes one clip: weighted lookups at `p_lookup_time`, local time from `p_time` clamped
+	// to the clip end for a non-looping source (`p_lookup_time` for a looping one, whose exact
+	// end would wrap to frame 0). The delta is the local advance since `p_prev`, 0 if seeked.
+	void _push_animation_clip(TrackBinding &r_binding, const SequenceAnimationClip *p_clip, real_t p_weight, double p_prev, double p_lookup_time, double p_time, bool p_seeked);
 
 	// Appends the event keys whose top-level time lies in `(p_from, p_to]` (and inside the
 	// mapping's window) to `pending_events`, recursing into every sub-sequence clip that
@@ -191,9 +207,10 @@ protected:
 	// sub-sequences (a child key at local time `k` is at `start + (k - offset) / speed` in its
 	// parent, and counts only if that lies inside the clip's `[start, end)`); ties go by track
 	// order, depth first. A seek (`p_seeked`) fires the range only when moving forward
-	// (`p_time >= p_prev_time`); a backward seek fires nothing. If a handler changes the
-	// transport (play, stop, seek, set_sequence) or frees the player, the remaining keys are
-	// dropped; if it edits the sequence, keys it removed or moved are skipped.
+	// (`p_time > p_prev_time`; an empty range fires nothing either); a backward seek fires
+	// nothing. If a handler changes the transport (play, stop, seek, set_sequence) or frees
+	// the player, the remaining keys are dropped; if it edits the sequence, keys it removed,
+	// moved or renamed are skipped.
 	//
 	// Returns false if a handler (or a script setter run by an animation) took over or freed
 	// the player during the call; the caller must then return without touching the transport.

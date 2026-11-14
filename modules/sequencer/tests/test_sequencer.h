@@ -1006,9 +1006,77 @@ TEST_CASE("[SceneTree][Sequencer] Clip ending at sequence length is applied on t
 	player->play(0.0);
 	player->advance(10.0);
 	CHECK_FALSE(player->is_playing());
-	CHECK(target->get_position().x == doctest::Approx(100.0));
+	CHECK(target->get_position().x == doctest::Approx(100.0).epsilon(1e-9));
 
 	memdelete(player);
+	memdelete(ap);
+	memdelete(target);
+}
+
+// `target:visible` true at 0 and false at 1.0 (the animation end), discrete.
+static Ref<Animation> _make_visible_animation() {
+	Ref<Animation> anim;
+	anim.instantiate();
+	anim->set_length(1.0);
+	int track = anim->add_track(Animation::TYPE_VALUE);
+	anim->track_set_path(track, NodePath("target:visible"));
+	anim->value_track_set_update_mode(track, Animation::UPDATE_DISCRETE);
+	anim->track_insert_key(track, 0.0, true);
+	anim->track_insert_key(track, 1.0, false);
+	return anim;
+}
+
+TEST_CASE("[SceneTree][Sequencer] Clips land exactly on their last frame") {
+	Window *root = SceneTree::get_singleton()->get_root();
+
+	Node2D *target = memnew(Node2D);
+	target->set_name("target");
+	root->add_child(target);
+	Ref<AnimationLibrary> library = _make_x_library();
+	library->add_animation("v", _make_visible_animation());
+	AnimationPlayer *ap = _make_source("ap", library);
+	root->add_child(ap);
+
+	SUBCASE("Clip ending at the sequence length, on the final frame") {
+		Ref<Sequence> sequence = _make_sequence(2.0);
+		sequence->add_track(_make_animation_track(NodePath("ap"), "a", 1.0, 1.0));
+		sequence->add_track(_make_animation_track(NodePath("ap"), "v", 1.0, 1.0));
+		SequencePlayer *player = _make_player(sequence);
+		root->add_child(player);
+
+		player->play(0.0);
+		player->advance(1.5);
+		// Only a key crossed from here on writes the discrete track (once its cache is set up).
+		target->set_visible(true);
+		player->advance(10.0);
+		CHECK_FALSE(player->is_playing());
+		CHECK(target->get_position().x == doctest::Approx(100.0).epsilon(1e-9));
+		CHECK_FALSE(target->is_visible()); // The discrete key at the animation end applied.
+		memdelete(player);
+	}
+
+	SUBCASE("A frame that jumps past the clip end") {
+		Ref<Sequence> sequence = _make_sequence(4.0);
+		sequence->add_track(_make_animation_track(NodePath("ap"), "a", 1.0, 1.0));
+		sequence->add_track(_make_animation_track(NodePath("ap"), "v", 1.0, 1.0));
+		SequencePlayer *player = _make_player(sequence);
+		root->add_child(player);
+
+		player->play(1.5);
+		player->advance(0.4);
+		CHECK(target->get_position().x == doctest::Approx(90.0));
+		target->set_visible(true);
+		player->advance(0.4); // 1.9 -> 2.3: the clip ended in between.
+		CHECK(target->get_position().x == doctest::Approx(100.0).epsilon(1e-9));
+		CHECK_FALSE(target->is_visible());
+
+		// A seek past the end does not apply the clip it left.
+		player->seek(1.9);
+		player->seek(2.3);
+		CHECK(target->get_position().x == doctest::Approx(90.0));
+		memdelete(player);
+	}
+
 	memdelete(ap);
 	memdelete(target);
 }
@@ -1226,6 +1294,13 @@ TEST_CASE("[SceneTree][Sequencer] A key at 0 fires on start, restart and wrap, n
 	player->play(); // From a stopped state.
 	CHECK(log->take() == "zero");
 	player->play(0.0); // Explicit restart.
+	CHECK(log->take() == "zero");
+
+	// A seek back to 0 re-arms the start.
+	player->advance(0.5);
+	player->pause();
+	player->seek(0.0);
+	player->play();
 	CHECK(log->take() == "zero");
 
 	player->set_loop(true);

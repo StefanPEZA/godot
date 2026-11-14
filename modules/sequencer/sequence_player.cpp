@@ -155,8 +155,10 @@ void SequencePlayer::_rebind() {
 
 		for (const KeyValue<ObjectID, ObjectID> &E : mixers) {
 			SequenceMixer *mixer = ObjectDB::get_instance<SequenceMixer>(E.value);
-			// Before set_source(), so a new mixer mirrors once. set_source() runs again for a
-			// reused mixer on purpose: it recomputes the root node, which the mixer does not track.
+			// set_used_animations() re-mirrors only if the set changed (a new mixer has no source
+			// yet, so that mirror is empty); set_source() then always re-mirrors and recomputes the
+			// root node, which the mixer does not track. A reused mixer whose set changed is thus
+			// mirrored twice per rebind; rebinds are rare, so this is accepted.
 			mixer->set_used_animations(used[E.key]);
 			mixer->set_source(ObjectDB::get_instance<AnimationMixer>(E.key));
 		}
@@ -187,7 +189,31 @@ bool SequencePlayer::_emit_checked(const StringName &p_signal) {
 	return _is_unchanged(self, current);
 }
 
-void SequencePlayer::_evaluate_animation_track(const SequenceAnimationTrack *p_track, double p_prev, double p_time, bool p_seeked) {
+void SequencePlayer::_push_animation_clip(TrackBinding &r_binding, const SequenceAnimationClip *p_clip, real_t p_weight, double p_prev, double p_lookup_time, double p_time, bool p_seeked) {
+	const StringName animation_name = p_clip->get_animation();
+	const Ref<Animation> &animation = r_binding.mixer->get_animation_or_null(animation_name);
+	if (animation.is_null()) {
+		return; // Not in the source.
+	}
+	const double animation_length = animation->get_length();
+	const bool loops = animation->get_loop_mode() != Animation::LOOP_NONE;
+	// A non-looping source lands exactly on its last frame at the clip end (as AnimationPlayer
+	// does), so the final pose and the keys at the animation end apply. A looping source keeps
+	// the lookup time: its exact end would wrap to frame 0.
+	const double time = loops ? p_lookup_time : MIN(p_time, p_clip->get_end());
+	const double local_time = p_clip->get_local_time(time, animation_length, loops);
+
+	double delta = 0.0;
+	if (!p_seeked) {
+		// The local-time advance of this step, counted from the clip start if the clip began
+		// during it. A held last frame does not advance.
+		const double from = CLAMP(p_prev, p_clip->get_start(), time);
+		delta = loops ? (time - from) * p_clip->get_speed() : local_time - p_clip->get_local_time(from, animation_length, false);
+	}
+	r_binding.mixer->push_instance(animation_name, local_time, delta, p_weight, p_seeked);
+}
+
+void SequencePlayer::_evaluate_animation_track(const SequenceAnimationTrack *p_track, double p_prev, double p_lookup_time, double p_time, bool p_seeked) {
 	TrackBinding *binding = bindings.getptr(p_track->get_instance_id());
 	if (!binding || !binding->mixer) {
 		return; // Unresolved path.
@@ -197,31 +223,36 @@ void SequencePlayer::_evaluate_animation_track(const SequenceAnimationTrack *p_t
 		return;
 	}
 
+	// Clips are looked up (and weighted) at the lookup time: at the true end of a clip its
+	// ramp-out would be 0 and a crossfade complete.
 	SequenceAnimationTrack::ActiveClip active[2];
-	const int count = p_track->get_active_clips(p_time, active);
+	const int count = p_track->get_active_clips(p_lookup_time, active);
+	const int previous = binding->last_clip;
+	binding->last_clip = count > 0 ? active[count - 1].index : -1;
 	for (int i = 0; i < count; i++) {
 		const Ref<SequenceClip> clip_ref = p_track->get_clip(active[i].index);
-		const SequenceAnimationClip *clip = Object::cast_to<SequenceAnimationClip>(clip_ref.ptr());
-		if (!clip) {
-			continue;
+		if (const SequenceAnimationClip *clip = Object::cast_to<SequenceAnimationClip>(clip_ref.ptr())) {
+			_push_animation_clip(*binding, clip, active[i].weight, p_prev, p_lookup_time, p_time, p_seeked);
 		}
-		const StringName animation_name = clip->get_animation();
-		const Ref<Animation> &animation = binding->mixer->get_animation_or_null(animation_name);
-		if (animation.is_null()) {
-			continue; // Not in the source.
-		}
-		const double animation_length = animation->get_length();
-		const bool loops = animation->get_loop_mode() != Animation::LOOP_NONE;
-		const double local_time = clip->get_local_time(p_time, animation_length, loops);
+	}
 
-		double delta = 0.0;
-		if (!p_seeked) {
-			// The local-time advance of this step, counted from the clip start if the clip began
-			// during it. A held last frame does not advance.
-			const double from = CLAMP(p_prev, clip->get_start(), p_time);
-			delta = loops ? (p_time - from) * clip->get_speed() : local_time - clip->get_local_time(from, animation_length, false);
+	// Leaving a clip during continuous playback, with no clip of the track active now: apply
+	// it once more at its end, so its final pose and the keys between the previous time and
+	// its end are not skipped by a frame that jumps past the end.
+	if (count > 0 || previous < 0 || p_seeked || previous >= p_track->get_clip_count()) {
+		return;
+	}
+	const Ref<SequenceClip> clip_ref = p_track->get_clip(previous);
+	const SequenceAnimationClip *clip = Object::cast_to<SequenceAnimationClip>(clip_ref.ptr());
+	if (!clip || clip->get_end() <= p_prev || clip->get_end() > p_time) {
+		return;
+	}
+	const double end_lookup_time = clip->get_end() - CMP_EPSILON;
+	const int end_count = p_track->get_active_clips(end_lookup_time, active);
+	for (int i = 0; i < end_count; i++) {
+		if (active[i].index == previous) {
+			_push_animation_clip(*binding, clip, active[i].weight, p_prev, end_lookup_time, clip->get_end(), false);
 		}
-		binding->mixer->push_instance(animation_name, local_time, delta, active[i].weight, p_seeked);
 	}
 }
 
@@ -229,7 +260,9 @@ void SequencePlayer::_evaluate_sequence(const Ref<Sequence> &p_sequence, double 
 	if (p_depth >= MAX_SUB_SEQUENCE_DEPTH) {
 		return;
 	}
-	const double time = MIN(p_time, p_sequence->get_length() - CMP_EPSILON);
+	const double length = p_sequence->get_length();
+	const double lookup_time = MIN(p_time, length - CMP_EPSILON);
+	const double time = MIN(p_time, length);
 	const double prev = MIN(p_prev, time);
 
 	const int track_count = p_sequence->get_track_count();
@@ -240,9 +273,9 @@ void SequencePlayer::_evaluate_sequence(const Ref<Sequence> &p_sequence, double 
 		}
 
 		if (const SequenceAnimationTrack *animation_track = Object::cast_to<SequenceAnimationTrack>(track.ptr())) {
-			_evaluate_animation_track(animation_track, prev, time, p_seeked);
+			_evaluate_animation_track(animation_track, prev, lookup_time, time, p_seeked);
 		} else if (const SequenceSubSequenceTrack *sub_track = Object::cast_to<SequenceSubSequenceTrack>(track.ptr())) {
-			const int index = sub_track->find_clip_at(time);
+			const int index = sub_track->find_clip_at(lookup_time);
 			if (index < 0) {
 				continue;
 			}
@@ -255,8 +288,10 @@ void SequencePlayer::_evaluate_sequence(const Ref<Sequence> &p_sequence, double 
 			if (child.is_null()) {
 				continue;
 			}
-			const double child_time = clip->get_local_time(time);
-			const double child_prev = clip->get_local_time(CLAMP(prev, clip->get_start(), time));
+			// The true time, clamped into the clip: the child applies its own lookup epsilon.
+			const double clip_time = MIN(time, clip->get_end());
+			const double child_time = clip->get_local_time(clip_time);
+			const double child_prev = clip->get_local_time(CLAMP(prev, clip->get_start(), clip_time));
 			_evaluate_sequence(child, child_prev, child_time, p_seeked, p_depth + 1);
 		}
 	}
@@ -301,11 +336,24 @@ void SequencePlayer::_collect_events(const Sequence *p_sequence, double p_from, 
 				pending.track = event_track->get_instance_id();
 				pending.key = key;
 				pending.key_time = key_time;
+				pending.name = event_track->get_key_name(key);
 				pending_events.push_back(pending);
 			}
 		} else if (const SequenceSubSequenceTrack *sub_track = Object::cast_to<SequenceSubSequenceTrack>(track.ptr())) {
-			// Every clip overlapping the range, not just the active one: a long frame can cross several.
-			for (int j = 0; j < sub_track->get_clip_count(); j++) {
+			// Every clip overlapping the range, not just the active one: a long frame can cross
+			// several. Clips do not overlap on this track, so none before the last one starting
+			// at or before the range start can reach into it.
+			int first = 0;
+			int high = sub_track->get_clip_count();
+			while (first < high) {
+				const int mid = first + (high - first) / 2;
+				if (sub_track->get_clip(mid)->get_start() <= local_from) {
+					first = mid + 1;
+				} else {
+					high = mid;
+				}
+			}
+			for (int j = MAX(first - 1, 0); j < sub_track->get_clip_count(); j++) {
 				const Ref<SequenceClip> clip_ref = sub_track->get_clip(j);
 				const SequenceSubSequenceClip *clip = Object::cast_to<SequenceSubSequenceClip>(clip_ref.ptr());
 				if (!clip) {
@@ -343,10 +391,10 @@ bool SequencePlayer::_fire_events(const Sequence *p_sequence, double p_from, dou
 		const PendingEvent pending = pending_events[i];
 		// A handler may have edited the sequence: skip keys that were removed or moved.
 		const SequenceEventTrack *track = ObjectDB::get_instance<SequenceEventTrack>(pending.track);
-		if (!track || pending.key >= track->get_key_count() || track->get_key_time(pending.key) != pending.key_time) {
+		if (!track || pending.key >= track->get_key_count() || track->get_key_time(pending.key) != pending.key_time || track->get_key_name(pending.key) != pending.name) {
 			continue;
 		}
-		emit_signal(SNAME("event"), track->get_key_name(pending.key), track->get_key_args(pending.key));
+		emit_signal(SNAME("event"), pending.name, track->get_key_args(pending.key));
 		if (!_is_unchanged(p_self, p_evaluation)) {
 			return false; // A handler took over or freed the player; `pending_events` may be reused.
 		}
@@ -579,6 +627,9 @@ void SequencePlayer::seek(double p_time, bool p_fire_events) {
 	const double length = _get_length();
 	const double prev_time = MIN(current_time, length); // The sequence may have been shortened.
 	current_time = CLAMP(p_time, 0.0, length);
+	if (current_time == 0.0) {
+		at_start = true; // Back at the start: a later play() fires the keys at 0.
+	}
 	_evaluate(prev_time, current_time, true, p_fire_events && !Engine::get_singleton()->is_editor_hint());
 }
 
