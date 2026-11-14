@@ -538,16 +538,36 @@ TEST_CASE("[Sequencer] Event range, snapping, cycles") {
 	track_a->remove_clip(0);
 }
 
-static Ref<Animation> _make_x_animation(double p_from, double p_to) {
+static Ref<Animation> _make_track_animation(const NodePath &p_path, double p_from, double p_to) {
 	Ref<Animation> anim;
 	anim.instantiate();
 	anim->set_length(1.0);
 	int track = anim->add_track(Animation::TYPE_VALUE);
-	anim->track_set_path(track, NodePath("target:position:x"));
+	anim->track_set_path(track, p_path);
 	anim->track_set_interpolation_type(track, Animation::INTERPOLATION_LINEAR);
 	anim->track_insert_key(track, 0.0, p_from);
 	anim->track_insert_key(track, 1.0, p_to);
 	return anim;
+}
+
+static Ref<Animation> _make_x_animation(double p_from, double p_to) {
+	return _make_track_animation(NodePath("target:position:x"), p_from, p_to);
+}
+
+static AnimationPlayer *_make_source(const String &p_name, const Ref<AnimationLibrary> &p_library) {
+	AnimationPlayer *ap = memnew(AnimationPlayer);
+	ap->set_name(p_name);
+	ap->set_root_node(NodePath(".."));
+	ap->add_animation_library("", p_library);
+	return ap;
+}
+
+static Vector<StringName> _names(std::initializer_list<StringName> p_names) {
+	Vector<StringName> names;
+	for (const StringName &name : p_names) {
+		names.push_back(name);
+	}
+	return names;
 }
 
 TEST_CASE("[SceneTree][Sequencer] Mixer blends two instances by weight") {
@@ -562,19 +582,20 @@ TEST_CASE("[SceneTree][Sequencer] Mixer blends two instances by weight") {
 	library->add_animation("a", _make_x_animation(0.0, 100.0));
 	library->add_animation("b", _make_x_animation(200.0, 200.0));
 
-	AnimationPlayer *ap = memnew(AnimationPlayer);
-	ap->set_name("ap");
-	ap->set_root_node(NodePath(".."));
-	ap->add_animation_library("", library);
+	AnimationPlayer *ap = _make_source("ap", library);
 	root->add_child(ap);
 
 	SequenceMixer *mixer = memnew(SequenceMixer);
 	root->add_child(mixer);
 	mixer->set_source(ap);
+	mixer->set_used_animations(_names({ "a", "b" }));
 
-	// Mirroring: same library names, shared references, root resolves to the same node.
+	// Mirroring: same names, shared Animation references, root resolves to the same node.
 	CHECK(mixer->get_source() == ap);
-	CHECK(mixer->get_animation_library("") == library);
+	CHECK(mixer->has_animation_library(""));
+	CHECK(mixer->get_animation_library("") != library);
+	CHECK(mixer->get_animation("a") == ap->get_animation("a"));
+	CHECK(mixer->get_animation("b") == ap->get_animation("b"));
 	CHECK(mixer->get_root_node() == NodePath(".."));
 
 	mixer->push_instance("a", 0.5, 0.0, 1.0, true);
@@ -600,12 +621,23 @@ TEST_CASE("[SceneTree][Sequencer] Mixer blends two instances by weight") {
 	mixer->apply();
 	CHECK(target->get_position().x == doctest::Approx(25.0));
 
-	// Re-mirrors when the source's animation list changes.
+	// The same set in another order is not re-mirrored.
+	SIGNAL_WATCH(mixer, "animation_list_changed");
+	mixer->set_used_animations(_names({ "b", "a" }));
+	SIGNAL_CHECK_FALSE("animation_list_changed");
+	SIGNAL_UNWATCH(mixer, "animation_list_changed");
+
+	// Re-mirrors when the source's animation list changes; only used names are mirrored.
+	mixer->set_used_animations(_names({ "a", "b", "extra/e" }));
+	CHECK_FALSE(mixer->has_animation("extra/e"));
 	Ref<AnimationLibrary> extra;
 	extra.instantiate();
+	extra->add_animation("e", _make_x_animation(0.0, 1.0));
+	extra->add_animation("unused", _make_x_animation(0.0, 1.0));
 	ap->add_animation_library("extra", extra);
-	CHECK(mixer->has_animation_library("extra"));
-	CHECK(mixer->get_animation_library("extra") == extra);
+	CHECK(mixer->has_animation("extra/e"));
+	CHECK(mixer->get_animation("extra/e") == extra->get_animation("e"));
+	CHECK_FALSE(mixer->has_animation("extra/unused"));
 	ap->remove_animation_library("extra");
 	CHECK_FALSE(mixer->has_animation_library("extra"));
 
@@ -615,6 +647,17 @@ TEST_CASE("[SceneTree][Sequencer] Mixer blends two instances by weight") {
 	target->add_child(nested);
 	CHECK(nested->get_root_node() == NodePath("../.."));
 	memdelete(nested);
+
+	// ...and lazily in apply() when the source enters the tree after this mixer.
+	AnimationPlayer *late_source = _make_source("late_source", library);
+	SequenceMixer *late = memnew(SequenceMixer);
+	target->add_child(late);
+	late->set_source(late_source);
+	root->add_child(late_source);
+	late->apply();
+	CHECK(late->get_root_node() == NodePath("../.."));
+	memdelete(late);
+	memdelete(late_source);
 
 	// Clearing the source removes the mirrored libraries.
 	mixer->set_source(nullptr);
@@ -627,6 +670,93 @@ TEST_CASE("[SceneTree][Sequencer] Mixer blends two instances by weight") {
 	CHECK(mixer->get_source() == nullptr);
 
 	memdelete(mixer);
+	memdelete(target);
+}
+
+TEST_CASE("[SceneTree][Sequencer] Mixer leaves tracks of unused animations untouched") {
+	Window *root = SceneTree::get_singleton()->get_root();
+
+	Node2D *target = memnew(Node2D);
+	target->set_name("target");
+	root->add_child(target);
+
+	Ref<AnimationLibrary> library;
+	library.instantiate();
+	library->add_animation("a", _make_x_animation(0.0, 100.0));
+	library->add_animation("c", _make_track_animation(NodePath("target:position:y"), 300.0, 300.0));
+
+	AnimationPlayer *ap = _make_source("ap", library);
+	root->add_child(ap);
+
+	SequenceMixer *mixer = memnew(SequenceMixer);
+	root->add_child(mixer);
+	mixer->set_source(ap);
+	mixer->set_used_animations(_names({ "a" }));
+	CHECK_FALSE(mixer->has_animation("c"));
+
+	target->set_position(Vector2(0, 7));
+	mixer->push_instance("a", 1.0, 0.0, 1.0, true);
+	mixer->apply();
+	CHECK(target->get_position().x == doctest::Approx(100.0));
+	CHECK(target->get_position().y == doctest::Approx(7.0));
+
+	memdelete(mixer);
+	memdelete(ap);
+	memdelete(target);
+}
+
+TEST_CASE("[SceneTree][Sequencer] Mixer blends toward a RESET filtered to driven tracks") {
+	Window *root = SceneTree::get_singleton()->get_root();
+
+	Node2D *target = memnew(Node2D);
+	target->set_name("target");
+	root->add_child(target);
+
+	Ref<Animation> reset;
+	reset.instantiate();
+	reset->set_length(0.001);
+	int track_x = reset->add_track(Animation::TYPE_VALUE);
+	reset->track_set_path(track_x, NodePath("target:position:x"));
+	reset->track_insert_key(track_x, 0.0, 10.0);
+	int track_y = reset->add_track(Animation::TYPE_VALUE);
+	reset->track_set_path(track_y, NodePath("target:position:y"));
+	reset->track_insert_key(track_y, 0.0, 20.0);
+
+	Ref<AnimationLibrary> library;
+	library.instantiate();
+	library->add_animation("a", _make_x_animation(0.0, 100.0));
+	library->add_animation("RESET", reset);
+
+	AnimationPlayer *ap = _make_source("ap", library);
+	root->add_child(ap);
+
+	SequenceMixer *mixer = memnew(SequenceMixer);
+	root->add_child(mixer);
+	mixer->set_source(ap);
+	mixer->set_used_animations(_names({ "a" }));
+
+	// The mirrored RESET is a filtered copy holding only the track "a" drives.
+	REQUIRE(mixer->has_animation("RESET"));
+	Ref<Animation> mirrored_reset = mixer->get_animation("RESET");
+	CHECK(mirrored_reset != reset);
+	CHECK(mirrored_reset->get_track_count() == 1);
+	CHECK(mirrored_reset->find_track(NodePath("target:position:x"), Animation::TYPE_VALUE) == 0);
+
+	target->set_position(Vector2(0, 7));
+	mixer->push_instance("a", 0.5, 0.0, 0.5, true);
+	mixer->apply();
+	CHECK(target->get_position().x == doctest::Approx(10.0 + 0.5 * (50.0 - 10.0)));
+	CHECK(target->get_position().y == doctest::Approx(7.0));
+
+	// Editing the source RESET refreshes the filtered copy on the next apply().
+	reset->track_set_key_value(track_x, 0, 20.0);
+	mixer->push_instance("a", 0.5, 0.0, 0.5, true);
+	mixer->apply();
+	CHECK(target->get_position().x == doctest::Approx(20.0 + 0.5 * (50.0 - 20.0)));
+	CHECK(target->get_position().y == doctest::Approx(7.0));
+
+	memdelete(mixer);
+	memdelete(ap);
 	memdelete(target);
 }
 
