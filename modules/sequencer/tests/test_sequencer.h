@@ -33,6 +33,7 @@
 #include "../sequence.h"
 #include "../sequence_clip.h"
 #include "../sequence_mixer.h"
+#include "../sequence_player.h"
 #include "../sequence_track.h"
 
 #include "scene/2d/node_2d.h"
@@ -758,6 +759,112 @@ TEST_CASE("[SceneTree][Sequencer] Mixer blends toward a RESET filtered to driven
 	memdelete(mixer);
 	memdelete(ap);
 	memdelete(target);
+}
+
+TEST_CASE("[SceneTree][Sequencer] Transport") {
+	Window *root = SceneTree::get_singleton()->get_root();
+
+	Ref<Sequence> sequence;
+	sequence.instantiate();
+	sequence->set_length(2.0);
+
+	SequencePlayer *player = memnew(SequencePlayer);
+	player->set_process_callback(SequencePlayer::PROCESS_CALLBACK_MANUAL);
+	player->set_sequence(sequence);
+	root->add_child(player);
+
+	SIGNAL_WATCH(player, "started");
+	SIGNAL_WATCH(player, "finished");
+
+	player->play();
+	SIGNAL_CHECK("started", { {} });
+	player->advance(0.5);
+	CHECK(player->get_current_time() == doctest::Approx(0.5));
+	CHECK(player->is_playing());
+
+	player->pause();
+	CHECK_FALSE(player->is_playing());
+	player->advance(0.5);
+	CHECK(player->get_current_time() == doctest::Approx(0.5));
+
+	// Resuming continues from the paused time; running past the end finishes exactly once.
+	player->play();
+	player->advance(5.0);
+	CHECK(player->get_current_time() == doctest::Approx(2.0));
+	CHECK_FALSE(player->is_playing());
+	SIGNAL_CHECK("finished", { {} });
+	player->advance(1.0); // Not playing: nothing moves, nothing is emitted.
+	CHECK(player->get_current_time() == doctest::Approx(2.0));
+	SIGNAL_CHECK_FALSE("finished");
+
+	// Playing from the end restarts from 0.
+	player->play();
+	CHECK(player->get_current_time() == doctest::Approx(0.0));
+	CHECK(player->is_playing());
+
+	// A looping player wraps and keeps the overshoot.
+	player->set_loop(true);
+	player->play(0.0);
+	player->advance(2.5);
+	CHECK(player->get_current_time() == doctest::Approx(0.5));
+	CHECK(player->is_playing());
+	SIGNAL_CHECK_FALSE("finished");
+	player->set_loop(false);
+
+	player->seek(99.0);
+	CHECK(player->get_current_time() == doctest::Approx(2.0));
+	player->seek(-1.0);
+	CHECK(player->get_current_time() == doctest::Approx(0.0));
+	CHECK(player->is_playing()); // Seeking does not change the playing state.
+
+	player->set_speed_scale(2.0);
+	player->play(0.0);
+	player->advance(0.25);
+	CHECK(player->get_current_time() == doctest::Approx(0.5));
+
+	player->set_speed_scale(-3.0);
+	CHECK(player->get_speed_scale() == doctest::Approx(0.0));
+
+	player->stop();
+	CHECK(player->get_current_time() == doctest::Approx(0.0));
+	CHECK_FALSE(player->is_playing());
+
+	SIGNAL_UNWATCH(player, "started");
+	SIGNAL_UNWATCH(player, "finished");
+	memdelete(player);
+}
+
+TEST_CASE("[SceneTree][Sequencer] Rejects null and cyclic sequences") {
+	Window *root = SceneTree::get_singleton()->get_root();
+
+	SequencePlayer *player = memnew(SequencePlayer);
+	player->set_process_callback(SequencePlayer::PROCESS_CALLBACK_MANUAL);
+	root->add_child(player);
+
+	ERR_PRINT_OFF;
+	player->play();
+	ERR_PRINT_ON;
+	CHECK_FALSE(player->is_playing());
+
+	// A sequence whose sub-sequence clip leads back to itself is refused.
+	Ref<Sequence> sequence;
+	sequence.instantiate();
+	Ref<SequenceSubSequenceTrack> track;
+	track.instantiate();
+	Ref<SequenceSubSequenceClip> clip;
+	clip.instantiate();
+	clip->set_sequence(sequence);
+	track->add_clip(clip);
+	sequence->add_track(track);
+	REQUIRE(sequence->has_cycle());
+
+	ERR_PRINT_OFF;
+	player->set_sequence(sequence);
+	ERR_PRINT_ON;
+	CHECK(player->get_sequence().is_null());
+
+	track->remove_clip(0); // Break the reference cycle so the resources are freed.
+	memdelete(player);
 }
 
 } // namespace TestSequencer
