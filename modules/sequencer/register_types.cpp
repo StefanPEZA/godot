@@ -32,6 +32,7 @@
 
 #include "sequence.h"
 #include "sequence_clip.h"
+#include "sequence_mixer.h"
 #include "sequence_track.h"
 
 #include "core/object/class_db.h"
@@ -55,6 +56,8 @@ void initialize_sequencer_module(ModuleInitializationLevel p_level) {
 	GDREGISTER_CLASS(SequenceEventTrack);
 
 	GDREGISTER_CLASS(Sequence);
+
+	GDREGISTER_INTERNAL_CLASS(SequenceMixer);
 }
 
 void uninitialize_sequencer_module(ModuleInitializationLevel p_level) {

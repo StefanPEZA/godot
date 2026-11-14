@@ -1,0 +1,72 @@
+/**************************************************************************/
+/*  sequence_mixer.h                                                      */
+/**************************************************************************/
+/*                         This file is part of:                          */
+/*                             GODOT ENGINE                               */
+/*                        https://godotengine.org                         */
+/**************************************************************************/
+/* Copyright (c) 2014-present Godot Engine contributors (see AUTHORS.md). */
+/* Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.                  */
+/*                                                                        */
+/* Permission is hereby granted, free of charge, to any person obtaining  */
+/* a copy of this software and associated documentation files (the        */
+/* "Software"), to deal in the Software without restriction, including    */
+/* without limitation the rights to use, copy, modify, merge, publish,    */
+/* distribute, sublicense, and/or sell copies of the Software, and to     */
+/* permit persons to whom the Software is furnished to do so, subject to  */
+/* the following conditions:                                              */
+/*                                                                        */
+/* The above copyright notice and this permission notice shall be         */
+/* included in all copies or substantial portions of the Software.        */
+/*                                                                        */
+/* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,        */
+/* EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF     */
+/* MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. */
+/* IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY   */
+/* CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,   */
+/* TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE      */
+/* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
+/**************************************************************************/
+
+#pragma once
+
+#include "core/templates/local_vector.h"
+#include "scene/animation/animation_mixer.h"
+
+// Internal mixer used by SequencePlayer: one per source mixer referenced by animation
+// tracks. It mirrors the source's animation libraries (shared references) and root node,
+// and blends the weighted instances pushed by the player through the engine's own
+// make_animation_instance() path. Manual process mode; the player calls apply().
+class SequenceMixer : public AnimationMixer {
+	GDCLASS(SequenceMixer, AnimationMixer);
+
+	struct PendingInstance {
+		StringName animation;
+		double time = 0.0;
+		double delta = 0.0;
+		real_t weight = 0.0;
+		bool seeked = false;
+	};
+
+	ObjectID source_id;
+	// Cleared, never freed, so steady-state evaluation does not allocate.
+	LocalVector<PendingInstance> pending;
+
+	void _mirror_source();
+	void _update_root_node();
+
+protected:
+	void _notification(int p_what);
+
+	virtual bool _blend_pre_process(double p_delta, int p_track_count, const AHashMap<NodePath, int> &p_track_map) override;
+
+public:
+	void set_source(AnimationMixer *p_source);
+	AnimationMixer *get_source() const;
+
+	void clear_instances();
+	void push_instance(const StringName &p_animation, double p_time, double p_delta, real_t p_weight, bool p_seeked);
+	void apply();
+
+	SequenceMixer();
+};

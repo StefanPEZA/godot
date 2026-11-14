@@ -32,8 +32,14 @@
 
 #include "../sequence.h"
 #include "../sequence_clip.h"
+#include "../sequence_mixer.h"
 #include "../sequence_track.h"
 
+#include "scene/2d/node_2d.h"
+#include "scene/animation/animation_player.h"
+#include "scene/main/window.h"
+#include "scene/resources/animation.h"
+#include "scene/resources/animation_library.h"
 #include "tests/signal_watcher.h"
 #include "tests/test_macros.h"
 
@@ -530,6 +536,98 @@ TEST_CASE("[Sequencer] Event range, snapping, cycles") {
 	track_a->add_clip(self_clip);
 	CHECK(a->has_cycle());
 	track_a->remove_clip(0);
+}
+
+static Ref<Animation> _make_x_animation(double p_from, double p_to) {
+	Ref<Animation> anim;
+	anim.instantiate();
+	anim->set_length(1.0);
+	int track = anim->add_track(Animation::TYPE_VALUE);
+	anim->track_set_path(track, NodePath("target:position:x"));
+	anim->track_set_interpolation_type(track, Animation::INTERPOLATION_LINEAR);
+	anim->track_insert_key(track, 0.0, p_from);
+	anim->track_insert_key(track, 1.0, p_to);
+	return anim;
+}
+
+TEST_CASE("[SceneTree][Sequencer] Mixer blends two instances by weight") {
+	Window *root = SceneTree::get_singleton()->get_root();
+
+	Node2D *target = memnew(Node2D);
+	target->set_name("target");
+	root->add_child(target);
+
+	Ref<AnimationLibrary> library;
+	library.instantiate();
+	library->add_animation("a", _make_x_animation(0.0, 100.0));
+	library->add_animation("b", _make_x_animation(200.0, 200.0));
+
+	AnimationPlayer *ap = memnew(AnimationPlayer);
+	ap->set_name("ap");
+	ap->set_root_node(NodePath(".."));
+	ap->add_animation_library("", library);
+	root->add_child(ap);
+
+	SequenceMixer *mixer = memnew(SequenceMixer);
+	root->add_child(mixer);
+	mixer->set_source(ap);
+
+	// Mirroring: same library names, shared references, root resolves to the same node.
+	CHECK(mixer->get_source() == ap);
+	CHECK(mixer->get_animation_library("") == library);
+	CHECK(mixer->get_root_node() == NodePath(".."));
+
+	mixer->push_instance("a", 0.5, 0.0, 1.0, true);
+	mixer->apply();
+	CHECK(target->get_position().x == doctest::Approx(50.0));
+
+	mixer->push_instance("a", 0.5, 0.0, 0.25, true);
+	mixer->push_instance("b", 0.0, 0.0, 0.75, true);
+	mixer->apply();
+	CHECK(target->get_position().x == doctest::Approx(162.5));
+
+	// Instances are consumed: applying with nothing pushed leaves the scene unchanged.
+	mixer->apply();
+	CHECK(target->get_position().x == doctest::Approx(162.5));
+
+	// A lone instance below full weight blends toward the default value (no RESET: 0).
+	mixer->push_instance("a", 0.5, 0.0, 0.5, true);
+	mixer->apply();
+	CHECK(target->get_position().x == doctest::Approx(25.0));
+
+	// An unknown animation is skipped without touching the scene.
+	mixer->push_instance("missing", 0.5, 0.0, 1.0, true);
+	mixer->apply();
+	CHECK(target->get_position().x == doctest::Approx(25.0));
+
+	// Re-mirrors when the source's animation list changes.
+	Ref<AnimationLibrary> extra;
+	extra.instantiate();
+	ap->add_animation_library("extra", extra);
+	CHECK(mixer->has_animation_library("extra"));
+	CHECK(mixer->get_animation_library("extra") == extra);
+	ap->remove_animation_library("extra");
+	CHECK_FALSE(mixer->has_animation_library("extra"));
+
+	// Root node is computed on entering the tree when the source was set outside it.
+	SequenceMixer *nested = memnew(SequenceMixer);
+	nested->set_source(ap);
+	target->add_child(nested);
+	CHECK(nested->get_root_node() == NodePath("../.."));
+	memdelete(nested);
+
+	// Clearing the source removes the mirrored libraries.
+	mixer->set_source(nullptr);
+	CHECK(mixer->get_source() == nullptr);
+	CHECK_FALSE(mixer->has_animation_library(""));
+
+	// A freed source does not dangle.
+	mixer->set_source(ap);
+	memdelete(ap);
+	CHECK(mixer->get_source() == nullptr);
+
+	memdelete(mixer);
+	memdelete(target);
 }
 
 } // namespace TestSequencer
