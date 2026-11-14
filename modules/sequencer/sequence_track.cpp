@@ -133,7 +133,7 @@ int SequenceTrack::find_clip_at(double p_time) const {
 }
 
 bool SequenceTrack::can_place_clip(int p_ignore_index, double p_start, double p_duration) const {
-	if (p_duration <= 0.0) {
+	if (p_duration < SequenceClip::MIN_DURATION) {
 		return false;
 	}
 	const double end = p_start + p_duration;
@@ -193,6 +193,10 @@ Ref<SequenceClip> SequenceTrack::split_clip(int p_index, double p_time) {
 	if (left_duration < SequenceClip::MIN_DURATION || right_duration < SequenceClip::MIN_DURATION) {
 		return Ref<SequenceClip>();
 	}
+	// Both halves must be valid placements: no half may contain, or sit inside, another clip.
+	if (!can_place_clip(p_index, old_start, left_duration) || !can_place_clip(p_index, p_time, right_duration)) {
+		return Ref<SequenceClip>();
+	}
 
 	Ref<SequenceClip> right = left->duplicate();
 	ERR_FAIL_COND_V(right.is_null(), Ref<SequenceClip>());
@@ -202,6 +206,8 @@ Ref<SequenceClip> SequenceTrack::split_clip(int p_index, double p_time) {
 	// Advance the right half's source position by the time it skipped.
 	if (SequenceAnimationClip *animation = Object::cast_to<SequenceAnimationClip>(right.ptr())) {
 		animation->set_offset(animation->get_offset() + left_duration * animation->get_speed());
+		// The cut itself must not fade: the right half starts at full weight.
+		animation->set_blend_in(0.0);
 	} else if (SequenceSubSequenceClip *sub = Object::cast_to<SequenceSubSequenceClip>(right.ptr())) {
 		sub->set_offset(sub->get_offset() + left_duration * sub->get_speed());
 	} else if (SequenceAudioClip *audio = Object::cast_to<SequenceAudioClip>(right.ptr())) {
@@ -213,6 +219,9 @@ Ref<SequenceClip> SequenceTrack::split_clip(int p_index, double p_time) {
 	const Callable on_changed = callable_mp(this, &SequenceTrack::_clip_changed);
 	left->disconnect_changed(on_changed);
 	left->set_duration(left_duration);
+	if (SequenceAnimationClip *left_animation = Object::cast_to<SequenceAnimationClip>(left.ptr())) {
+		left_animation->set_blend_out(0.0); // The left half ends at full weight.
+	}
 	left->connect_changed(on_changed);
 	add_clip(right); // Cannot be rejected: the duplicate has the same type as a clip already here.
 	return right;

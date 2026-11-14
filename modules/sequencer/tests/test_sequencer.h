@@ -261,13 +261,29 @@ TEST_CASE("[Sequencer] Placement and split") {
 	b->set_duration(4.0);
 	track->add_clip(a);
 	track->add_clip(b);
-	CHECK_FALSE(track->can_place_clip(-1, 3.5, 1.0)); // Third overlap.
+	CHECK_FALSE(track->can_place_clip(-1, 3.5, 1.0)); // Would sit inside both A and B.
 	CHECK_FALSE(track->can_place_clip(-1, 3.5, 5.0)); // Third overlap.
 	CHECK(track->can_place_clip(-1, 7.0, 1.0));
 	CHECK_FALSE(track->can_place_clip(-1, 1.0, 1.0)); // Fully inside A.
 	CHECK_FALSE(track->can_place_clip(-1, 0.0, 5.0)); // Fully contains A.
 	CHECK(track->can_place_clip(1, 4.0, 3.0)); // Moving B right after A.
 	CHECK(track->can_place_clip(1, 2.0, 4.0)); // Trimming B to overlap A more is still two clips.
+	CHECK_FALSE(track->can_place_clip(-1, 8.0, 0.0005)); // Shorter than the minimum duration.
+
+	// A new clip that starts before two clips which overlap each other: caught at B's start.
+	Ref<SequenceAnimationTrack> probe_track;
+	probe_track.instantiate();
+	Ref<SequenceAnimationClip> pa, pb;
+	pa.instantiate();
+	pb.instantiate();
+	pa->set_start(1.0);
+	pa->set_duration(4.0);
+	pb->set_start(4.0);
+	pb->set_duration(4.0);
+	probe_track->add_clip(pa);
+	probe_track->add_clip(pb);
+	CHECK_FALSE(probe_track->can_place_clip(-1, 0.0, 4.5));
+	CHECK(probe_track->can_place_clip(-1, 0.0, 4.0)); // Ends where B starts: only A overlaps.
 
 	// Split an animation clip: playback is unchanged on both halves.
 	Ref<SequenceAnimationTrack> split_track;
@@ -327,6 +343,126 @@ TEST_CASE("[Sequencer] Placement and split") {
 	CHECK(audio_right->get_offset() == doctest::Approx(2.0));
 	CHECK(audio_right->get_start() == doctest::Approx(2.5));
 	CHECK(audio_right->get_duration() == doctest::Approx(2.5));
+}
+
+TEST_CASE("[Sequencer] Lookup on a track with gaps") {
+	Ref<SequenceCameraCutTrack> track;
+	track.instantiate();
+	const double starts[3] = { 1.0, 4.0, 6.0 };
+	const double durations[3] = { 2.0, 1.0, 3.0 };
+	for (int i = 0; i < 3; i++) {
+		Ref<SequenceCameraCutClip> clip;
+		clip.instantiate();
+		clip->set_start(starts[i]);
+		clip->set_duration(durations[i]);
+		track->add_clip(clip);
+	}
+	// Clips: [1,3), [4,5), [6,9).
+	CHECK(track->find_clip_at(0.0) == -1); // Before the first clip.
+	CHECK(track->find_clip_at(1.0) == 0);
+	CHECK(track->find_clip_at(2.999) == 0);
+	CHECK(track->find_clip_at(3.0) == -1); // In a gap, exact end.
+	CHECK(track->find_clip_at(3.5) == -1);
+	CHECK(track->find_clip_at(4.0) == 1);
+	CHECK(track->find_clip_at(4.999) == 1);
+	CHECK(track->find_clip_at(5.0) == -1);
+	CHECK(track->find_clip_at(5.5) == -1);
+	CHECK(track->find_clip_at(6.0) == 2);
+	CHECK(track->find_clip_at(8.999) == 2);
+	CHECK(track->find_clip_at(9.0) == -1); // After the last clip.
+	CHECK(track->find_clip_at(100.0) == -1);
+}
+
+TEST_CASE("[Sequencer] Split keeps weights continuous and the track valid") {
+	Ref<SequenceAnimationTrack> track;
+	track.instantiate();
+	Ref<SequenceAnimationClip> clip;
+	clip.instantiate();
+	clip->set_start(0.0);
+	clip->set_duration(10.0);
+	clip->set_blend_in(1.0);
+	clip->set_blend_out(2.0);
+	track->add_clip(clip);
+
+	SequenceAnimationTrack::ActiveClip before[2];
+	SequenceAnimationTrack::ActiveClip after[2];
+	CHECK(track->get_active_clips(4.999, before) == 1);
+	CHECK(track->get_active_clips(5.0, after) == 1);
+	const real_t weight_before = before[0].weight;
+	const real_t weight_after = after[0].weight;
+
+	Ref<SequenceAnimationClip> right = track->split_clip(0, 5.0);
+	REQUIRE(right.is_valid());
+	CHECK(clip->get_blend_in() == doctest::Approx(1.0)); // The left half keeps its blend_in.
+	CHECK(clip->get_blend_out() == 0.0);
+	CHECK(right->get_blend_in() == 0.0);
+	CHECK(right->get_blend_out() == doctest::Approx(2.0)); // The right half keeps the original blend_out.
+
+	SequenceAnimationTrack::ActiveClip split_before[2];
+	SequenceAnimationTrack::ActiveClip split_after[2];
+	CHECK(track->get_active_clips(4.999, split_before) == 1);
+	CHECK(split_before[0].index == 0);
+	CHECK(split_before[0].weight == doctest::Approx(weight_before));
+	CHECK(track->get_active_clips(5.0, split_after) == 1);
+	CHECK(split_after[0].index == 1);
+	CHECK(split_after[0].weight == doctest::Approx(weight_after));
+	// The outer ramps are untouched.
+	CHECK(track->get_active_clips(0.5, split_before) == 1);
+	CHECK(split_before[0].weight == doctest::Approx(0.5));
+	CHECK(track->get_active_clips(9.0, split_after) == 1);
+	CHECK(split_after[0].weight == doctest::Approx(0.5));
+
+	// Undo: remove the right half, restore the left duration and blend_out.
+	track->remove_clip(1);
+	clip->set_duration(10.0);
+	clip->set_blend_out(2.0);
+	CHECK(track->get_active_clips(4.999, split_before) == 1);
+	CHECK(split_before[0].weight == doctest::Approx(weight_before));
+	CHECK(track->get_active_clips(9.0, split_after) == 1);
+	CHECK(split_after[0].weight == doctest::Approx(0.5));
+}
+
+TEST_CASE("[Sequencer] Split is refused when a half would break the placement rules") {
+	Ref<SequenceAnimationTrack> track;
+	track.instantiate();
+	Ref<SequenceAnimationClip> a, b;
+	a.instantiate();
+	b.instantiate();
+	a->set_start(0.0);
+	a->set_duration(6.0);
+	b->set_start(4.0);
+	b->set_duration(4.0);
+	track->add_clip(a);
+	track->add_clip(b);
+
+	// Inside the overlap [4, 6) the right half would sit inside B.
+	CHECK(track->split_clip(0, 5.0).is_null());
+	CHECK(track->split_clip(0, 4.5).is_null());
+	CHECK(track->split_clip(0, 4.0).is_null()); // [4, 6) is still inside [4, 8).
+	CHECK(track->get_clip_count() == 2);
+	CHECK(track->get_clip(0) == a);
+	CHECK(track->get_clip(1) == b);
+	CHECK(a->get_start() == 0.0);
+	CHECK(a->get_duration() == 6.0);
+	CHECK(a->get_blend_out() == 0.0);
+	CHECK(b->get_start() == 4.0);
+	CHECK(b->get_duration() == 4.0);
+	SequenceAnimationTrack::ActiveClip active[2];
+	CHECK(track->get_active_clips(6.5, active) == 1);
+	CHECK(active[0].index == 1);
+
+	// Outside the overlap the split on the same track still works.
+	Ref<SequenceAnimationClip> right = track->split_clip(0, 3.0);
+	REQUIRE(right.is_valid());
+	CHECK(track->get_clip_count() == 3);
+	CHECK(a->get_duration() == doctest::Approx(3.0));
+	CHECK(right->get_start() == doctest::Approx(3.0));
+	CHECK(right->get_duration() == doctest::Approx(3.0));
+	CHECK(track->get_active_clips(6.5, active) == 1);
+	CHECK(active[0].index == 2);
+	CHECK(track->get_active_clips(5.0, active) == 2);
+	CHECK(active[0].index == 1);
+	CHECK(active[1].index == 2);
 }
 
 TEST_CASE("[Sequencer] Event range, snapping, cycles") {

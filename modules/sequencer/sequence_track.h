@@ -84,10 +84,16 @@ public:
 
 	// Cuts the clip at `p_index` in two at `p_time` and returns the new right half, which is
 	// inserted into the track. The left clip keeps its start and gets the shortened duration.
-	// Playback is unchanged: the right half's offset is advanced by the time it skipped.
-	// Returns null and changes nothing if `p_time` is not strictly inside the clip (or would
-	// leave either half shorter than the minimum duration). To undo, remove the returned clip
-	// and restore the left clip's duration.
+	// Playback is unchanged: the right half's offset is advanced by the time it skipped, and
+	// for animation clips the left half's blend_out and the right half's blend_in are set to 0
+	// so the weight does not dip at the cut (the left half keeps its blend_in, the right half
+	// the original blend_out). That is continuous when the cut is outside the original blend
+	// ramps.
+	// Returns null and changes nothing if `p_time` is not strictly inside the clip, if either
+	// half would be shorter than the minimum duration, or if either half would not be a valid
+	// placement (see can_place_clip(): e.g. it would sit inside another clip of the track).
+	// To undo, remove the returned clip and restore the left clip's duration and, for animation
+	// clips, its blend_out.
 	Ref<SequenceClip> split_clip(int p_index, double p_time);
 
 	void set_clips(const TypedArray<SequenceClip> &p_clips);
