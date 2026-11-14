@@ -22,6 +22,8 @@
 - Commit messages: `Sequencer: <sentence>`.
 - Build: `scons platform=windows target=editor tests=yes`. Tests: `bin\godot.windows.editor.x86_64.console.exe --test --test-case="*[Sequencer]*"`.
 
+- Editor verification (Tasks 7 and 8): try to set up and use the godot-ai MCP tools (load them with ToolSearch, activate a session against the freshly built editor, then use editor state, screenshots, scene/node tools and project run) to carry out the manual checklists. If the tools cannot be set up, say so and list every checklist item left unverified; never report an unchecked item as working.
+
 ## Review Focus
 
 1. **Last frame.** A clip that ends exactly at `Sequence.length` must still be evaluated on the final frame (end-exclusive lookup would drop it). Pinned in Task 5.
