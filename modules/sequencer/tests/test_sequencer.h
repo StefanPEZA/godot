@@ -36,6 +36,7 @@
 #include "../sequence_player.h"
 #include "../sequence_track.h"
 
+#include "core/object/callable_mp.h"
 #include "scene/2d/node_2d.h"
 #include "scene/animation/animation_player.h"
 #include "scene/main/window.h"
@@ -865,6 +866,437 @@ TEST_CASE("[SceneTree][Sequencer] Rejects null and cyclic sequences") {
 
 	track->remove_clip(0); // Break the reference cycle so the resources are freed.
 	memdelete(player);
+}
+
+// Records the names of the player's `event` emissions and can act on the player from a
+// handler, to test re-entrancy. Allocate with memnew (it is an Object).
+class SequencerEventLog : public Object {
+public:
+	enum Action {
+		ACTION_NONE,
+		ACTION_STOP,
+		ACTION_SEEK,
+		ACTION_PLAY,
+	};
+
+	SequencePlayer *player = nullptr;
+	Vector<String> names;
+	// The action runs on the `event` named `action_on`, or on any connected bare signal
+	// (`started`, `finished`) if `action_on` is empty.
+	StringName action_on;
+	Action action = ACTION_NONE;
+	double action_time = -1.0;
+
+	void _act() {
+		switch (action) {
+			case ACTION_NONE:
+				break;
+			case ACTION_STOP:
+				player->stop();
+				break;
+			case ACTION_SEEK:
+				player->seek(action_time);
+				break;
+			case ACTION_PLAY:
+				player->play(action_time);
+				break;
+		}
+	}
+
+	void on_event(const StringName &p_name, const Array &p_args) {
+		names.push_back(p_name);
+		if (!action_on.is_empty() && p_name == action_on) {
+			_act();
+		}
+	}
+
+	void on_signal() {
+		if (action_on.is_empty()) {
+			_act();
+		}
+	}
+
+	// The names recorded since the last call, comma-separated.
+	String take() {
+		const String joined = String(",").join(names);
+		names.clear();
+		return joined;
+	}
+
+	void watch(SequencePlayer *p_player) {
+		player = p_player;
+		player->connect(SNAME("event"), callable_mp(this, &SequencerEventLog::on_event));
+	}
+};
+
+static Ref<SequenceAnimationTrack> _make_animation_track(const NodePath &p_mixer, const StringName &p_animation, double p_start, double p_duration) {
+	Ref<SequenceAnimationTrack> track;
+	track.instantiate();
+	track->set_mixer(p_mixer);
+	Ref<SequenceAnimationClip> clip;
+	clip.instantiate();
+	clip->set_animation(p_animation);
+	clip->set_start(p_start);
+	clip->set_duration(p_duration);
+	track->add_clip(clip);
+	return track;
+}
+
+static Ref<Sequence> _make_sequence(double p_length) {
+	Ref<Sequence> sequence;
+	sequence.instantiate();
+	sequence->set_length(p_length);
+	return sequence;
+}
+
+static SequencePlayer *_make_player(const Ref<Sequence> &p_sequence) {
+	SequencePlayer *player = memnew(SequencePlayer);
+	player->set_process_callback(SequencePlayer::PROCESS_CALLBACK_MANUAL);
+	player->set_sequence(p_sequence);
+	return player;
+}
+
+static Ref<AnimationLibrary> _make_x_library() {
+	Ref<AnimationLibrary> library;
+	library.instantiate();
+	library->add_animation("a", _make_x_animation(0.0, 100.0));
+	return library;
+}
+
+TEST_CASE("[SceneTree][Sequencer] Animation clip drives a property") {
+	Window *root = SceneTree::get_singleton()->get_root();
+
+	Node2D *target = memnew(Node2D);
+	target->set_name("target");
+	root->add_child(target);
+	AnimationPlayer *ap = _make_source("ap", _make_x_library());
+	root->add_child(ap);
+
+	Ref<Sequence> sequence = _make_sequence(4.0);
+	sequence->add_track(_make_animation_track(NodePath("ap"), "a", 1.0, 1.0));
+	SequencePlayer *player = _make_player(sequence);
+	root->add_child(player);
+
+	player->seek(1.5);
+	CHECK(target->get_position().x == doctest::Approx(50.0));
+
+	player->play(1.0);
+	player->advance(0.25);
+	CHECK(target->get_position().x == doctest::Approx(25.0));
+
+	memdelete(player);
+	memdelete(ap);
+	memdelete(target);
+}
+
+TEST_CASE("[SceneTree][Sequencer] Clip ending at sequence length is applied on the last frame") {
+	Window *root = SceneTree::get_singleton()->get_root();
+
+	Node2D *target = memnew(Node2D);
+	target->set_name("target");
+	root->add_child(target);
+	AnimationPlayer *ap = _make_source("ap", _make_x_library());
+	root->add_child(ap);
+
+	Ref<Sequence> sequence = _make_sequence(2.0);
+	sequence->add_track(_make_animation_track(NodePath("ap"), "a", 1.0, 1.0));
+	SequencePlayer *player = _make_player(sequence);
+	root->add_child(player);
+
+	player->play(0.0);
+	player->advance(10.0);
+	CHECK_FALSE(player->is_playing());
+	CHECK(target->get_position().x == doctest::Approx(100.0));
+
+	memdelete(player);
+	memdelete(ap);
+	memdelete(target);
+}
+
+TEST_CASE("[SceneTree][Sequencer] Events fire once, in order") {
+	Window *root = SceneTree::get_singleton()->get_root();
+
+	Ref<SequenceEventTrack> events;
+	events.instantiate();
+	events->add_key(0.5, "a");
+	events->add_key(1.0, "b");
+	events->add_key(1.5, "c");
+	Ref<Sequence> sequence = _make_sequence(2.0);
+	sequence->add_track(events);
+	SequencePlayer *player = _make_player(sequence);
+	root->add_child(player);
+	SequencerEventLog *log = memnew(SequencerEventLog);
+	log->watch(player);
+
+	player->play(0.0);
+	player->advance(0.6);
+	CHECK(log->take() == "a");
+	player->advance(0.6);
+	CHECK(log->take() == "b");
+
+	// One long frame crosses every key, each once, in time order.
+	player->play(0.0);
+	player->advance(1.9);
+	CHECK(log->take() == "a,b,c");
+
+	// Seeking fires nothing unless asked to, and never backward.
+	player->seek(0.0);
+	player->seek(1.9);
+	CHECK(log->take() == "");
+	player->seek(0.0);
+	player->seek(1.9, true);
+	CHECK(log->take() == "a,b,c");
+	player->seek(0.2, true);
+	CHECK(log->take() == "");
+
+	// Looping: the end of the lap fires, then nothing until 0.5 is crossed again.
+	player->set_loop(true);
+	player->play(1.2);
+	CHECK(log->take() == "");
+	player->advance(1.0);
+	CHECK(player->get_current_time() == doctest::Approx(0.2));
+	CHECK(log->take() == "c");
+	player->advance(0.2);
+	CHECK(log->take() == "");
+	player->advance(0.2);
+	CHECK(log->take() == "a");
+
+	memdelete(player);
+	memdelete(log);
+}
+
+TEST_CASE("[SceneTree][Sequencer] Sub-sequence time mapping") {
+	Window *root = SceneTree::get_singleton()->get_root();
+
+	Node2D *target = memnew(Node2D);
+	target->set_name("target");
+	root->add_child(target);
+	Ref<AnimationLibrary> library = _make_x_library();
+	library->add_animation("b", _make_x_animation(200.0, 300.0));
+	AnimationPlayer *ap = _make_source("ap", library);
+	root->add_child(ap);
+
+	Ref<Sequence> child = _make_sequence(1.0);
+	child->add_track(_make_animation_track(NodePath("ap"), "a", 0.0, 1.0));
+
+	Ref<SequenceSubSequenceTrack> sub_track;
+	sub_track.instantiate();
+	Ref<SequenceSubSequenceClip> sub_clip;
+	sub_clip.instantiate();
+	sub_clip->set_sequence(child);
+	sub_clip->set_start(2.0);
+	sub_clip->set_duration(1.0);
+	sub_clip->set_speed(0.5);
+	sub_clip->set_offset(0.0);
+	sub_track->add_clip(sub_clip);
+	Ref<Sequence> parent = _make_sequence(4.0);
+	parent->add_track(sub_track);
+
+	SequencePlayer *player = _make_player(parent);
+	root->add_child(player);
+
+	player->seek(3.0 - 0.01);
+	CHECK(target->get_position().x == doctest::Approx(49.5).epsilon(0.02));
+
+	// An edit to the nested sequence that needs a rebind (a newly used animation) is picked
+	// up: the player watches every reachable sequence.
+	Ref<SequenceAnimationClip> child_clip = child->get_track(0)->get_clip(0);
+	child_clip->set_animation("b");
+	player->seek(3.0 - 0.01);
+	CHECK(target->get_position().x == doctest::Approx(249.5).epsilon(0.02));
+
+	memdelete(player);
+	memdelete(ap);
+	memdelete(target);
+}
+
+TEST_CASE("[SceneTree][Sequencer] Sub-sequence events are merged in time order") {
+	Window *root = SceneTree::get_singleton()->get_root();
+
+	Ref<SequenceEventTrack> child_events;
+	child_events.instantiate();
+	child_events->add_key(0.0, "child_start"); // Parent time 2.0, ties with "parent".
+	child_events->add_key(0.25, "child"); // Parent time 2.5.
+	child_events->add_key(0.5, "child_end"); // Parent time 3.0: the clip end, excluded.
+	child_events->add_key(0.75, "child_late"); // Parent time 3.5: outside the clip.
+	Ref<Sequence> child = _make_sequence(1.0);
+	child->add_track(child_events);
+
+	Ref<SequenceEventTrack> parent_events;
+	parent_events.instantiate();
+	parent_events->add_key(2.0, "parent");
+	parent_events->add_key(2.4, "parent_2");
+	Ref<SequenceSubSequenceTrack> sub_track;
+	sub_track.instantiate();
+	Ref<SequenceSubSequenceClip> sub_clip;
+	sub_clip.instantiate();
+	sub_clip->set_sequence(child);
+	sub_clip->set_start(2.0);
+	sub_clip->set_duration(1.0);
+	sub_clip->set_speed(0.5);
+	sub_track->add_clip(sub_clip);
+
+	Ref<Sequence> parent = _make_sequence(4.0);
+	parent->add_track(parent_events);
+	parent->add_track(sub_track);
+
+	SequencePlayer *player = _make_player(parent);
+	root->add_child(player);
+	SequencerEventLog *log = memnew(SequencerEventLog);
+	log->watch(player);
+
+	const String expected = "parent,child_start,parent_2,child";
+
+	// One long frame.
+	player->play(0.0);
+	player->advance(3.9);
+	CHECK(log->take() == expected);
+
+	// Small steps fire the same keys, each exactly once.
+	player->play(0.0);
+	for (int i = 0; i < 40; i++) {
+		player->advance(0.1);
+	}
+	CHECK(log->take() == expected);
+
+	// Track order breaks ties: the sub-sequence track moved first fires first.
+	parent->move_track(1, 0);
+	player->seek(0.0);
+	player->seek(3.9, true);
+	CHECK(log->take() == "child_start,parent,parent_2,child");
+
+	memdelete(player);
+	memdelete(log);
+}
+
+TEST_CASE("[SceneTree][Sequencer] Two players share one sequence") {
+	Window *root = SceneTree::get_singleton()->get_root();
+
+	Ref<Sequence> sequence = _make_sequence(4.0);
+	sequence->add_track(_make_animation_track(NodePath("ap"), "a", 1.0, 1.0));
+
+	Node *scenes[2];
+	Node2D *targets[2];
+	SequencePlayer *players[2];
+	for (int i = 0; i < 2; i++) {
+		scenes[i] = memnew(Node);
+		scenes[i]->set_name(vformat("scene_%d", i));
+		root->add_child(scenes[i]);
+		targets[i] = memnew(Node2D);
+		targets[i]->set_name("target");
+		scenes[i]->add_child(targets[i]);
+		scenes[i]->add_child(_make_source("ap", _make_x_library()));
+		players[i] = _make_player(sequence);
+		scenes[i]->add_child(players[i]);
+	}
+
+	players[0]->seek(1.25);
+	players[1]->seek(1.75);
+	CHECK(targets[0]->get_position().x == doctest::Approx(25.0));
+	CHECK(targets[1]->get_position().x == doctest::Approx(75.0));
+
+	for (int i = 0; i < 2; i++) {
+		memdelete(scenes[i]);
+	}
+}
+
+TEST_CASE("[SceneTree][Sequencer] A key at 0 fires on start, restart and wrap, not on resume") {
+	Window *root = SceneTree::get_singleton()->get_root();
+
+	Ref<SequenceEventTrack> events;
+	events.instantiate();
+	events->add_key(0.0, "zero");
+	events->add_key(1.0, "one");
+	Ref<Sequence> sequence = _make_sequence(2.0);
+	sequence->add_track(events);
+	SequencePlayer *player = _make_player(sequence);
+	root->add_child(player);
+	SequencerEventLog *log = memnew(SequencerEventLog);
+	log->watch(player);
+
+	player->play();
+	CHECK(log->take() == "zero");
+	player->pause();
+	player->play(); // Resuming at 0 is not a start.
+	CHECK(log->take() == "");
+	player->advance(0.5);
+	CHECK(log->take() == "");
+
+	player->stop();
+	player->play(); // From a stopped state.
+	CHECK(log->take() == "zero");
+	player->play(0.0); // Explicit restart.
+	CHECK(log->take() == "zero");
+
+	player->set_loop(true);
+	player->advance(2.1);
+	CHECK(log->take() == "one,zero");
+
+	// Non-finite steps neither poison the clock nor fire anything twice.
+	player->advance(Math::INF);
+	CHECK(Math::is_finite(player->get_current_time()));
+	log->names.clear();
+	const double time = player->get_current_time();
+	player->set_speed_scale(Math::INF);
+	player->advance(0.0);
+	CHECK(player->get_current_time() == time);
+	CHECK(log->take() == "");
+
+	memdelete(player);
+	memdelete(log);
+}
+
+TEST_CASE("[SceneTree][Sequencer] Handlers may change the transport") {
+	Window *root = SceneTree::get_singleton()->get_root();
+
+	Ref<SequenceEventTrack> events;
+	events.instantiate();
+	events->add_key(0.0, "zero");
+	events->add_key(2.0, "end");
+	Ref<Sequence> sequence = _make_sequence(2.0);
+	sequence->add_track(events);
+	SequencePlayer *player = _make_player(sequence);
+	root->add_child(player);
+	SequencerEventLog *log = memnew(SequencerEventLog);
+	log->watch(player);
+	SIGNAL_WATCH(player, "finished");
+
+	SUBCASE("Stop from started") {
+		player->connect(SNAME("started"), callable_mp(log, &SequencerEventLog::on_signal));
+		log->action = SequencerEventLog::ACTION_STOP;
+		player->play();
+		CHECK_FALSE(player->is_playing());
+		CHECK(player->get_current_time() == 0.0);
+		CHECK(log->take() == ""); // No evaluation after the stop.
+	}
+
+	SUBCASE("Seek from the final frame's event") {
+		log->action_on = "end";
+		log->action = SequencerEventLog::ACTION_SEEK;
+		log->action_time = 0.5;
+		player->play();
+		player->advance(5.0);
+		CHECK(log->take() == "zero,end");
+		CHECK(player->is_playing());
+		CHECK(player->get_current_time() == doctest::Approx(0.5));
+		SIGNAL_CHECK_FALSE("finished");
+	}
+
+	SUBCASE("Restart from finished") {
+		player->connect(SNAME("finished"), callable_mp(log, &SequencerEventLog::on_signal));
+		log->action = SequencerEventLog::ACTION_PLAY;
+		log->action_time = 0.0;
+		player->play();
+		player->advance(5.0);
+		SIGNAL_CHECK("finished", { {} });
+		CHECK(player->is_playing());
+		CHECK(player->get_current_time() == 0.0);
+		CHECK(log->take() == "zero,end,zero");
+	}
+
+	SIGNAL_UNWATCH(player, "finished");
+	memdelete(player);
+	memdelete(log);
 }
 
 } // namespace TestSequencer
