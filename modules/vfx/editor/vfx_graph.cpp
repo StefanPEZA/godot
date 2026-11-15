@@ -868,6 +868,7 @@ void VFXGraph::_commit_positions() {
 	struct Move {
 		Ref<VFXEmitter> emitter;
 		Vector2 position;
+		Vector2 delta; // From the saved place.
 	};
 	LocalVector<Move> moved;
 	// By emitter, not index: the columns can be a frame behind the system (an emitter added,
@@ -881,7 +882,7 @@ void VFXGraph::_commit_positions() {
 			const Ref<VFXEmitter> emitter = system->get_emitter(i);
 			if (emitter->get_instance_id() == column.emitter) {
 				if (column.origin != _get_saved_position(i)) {
-					moved.push_back({ emitter, column.origin });
+					moved.push_back({ emitter, column.origin, column.origin - _get_saved_position(i) });
 				}
 				break;
 			}
@@ -893,6 +894,7 @@ void VFXGraph::_commit_positions() {
 	if (moved.is_empty() && operator_moves.is_empty()) {
 		return;
 	}
+	// Named by what was moved, not by the operators that follow their column.
 	String action;
 	if (operator_moves.is_empty()) {
 		action = moved.size() == 1 ? TTR("Move VFX Emitter") : TTR("Move VFX Emitters");
@@ -900,6 +902,17 @@ void VFXGraph::_commit_positions() {
 		action = operator_moves.size() == 1 ? TTR("Move VFX Operator") : TTR("Move VFX Operators");
 	} else {
 		action = TTR("Move VFX Nodes");
+	}
+	// The placed operators of a moved column go with it, except the ones dragged by themselves
+	// (they move once, by their own drag).
+	if (!moved.is_empty()) {
+		HashSet<ObjectID> dragged;
+		for (const VFXGraphOperators::PositionChange &move : operator_moves) {
+			dragged.insert(move.op->get_instance_id());
+		}
+		for (const Move &move : moved) {
+			VFXGraphOperators::get_column_follow_moves(move.emitter, move.delta, dragged, operator_moves);
+		}
 	}
 	EditorUndoRedoManager *undo_redo = vfx_begin_action(action, system.ptr());
 	for (const Move &move : moved) {
@@ -920,10 +933,12 @@ void VFXGraph::_commit_positions() {
 void VFXGraph::set_emitter_position(int p_index, const Vector2 &p_position) {
 	ERR_FAIL_COND(system.is_null());
 	ERR_FAIL_INDEX(p_index, int(columns.size()));
+	const Vector2 old_origin = columns[p_index].origin;
 	columns[p_index].origin = p_position;
 	columns[p_index].dragged = true;
 	const bool was_updating = updating;
 	updating = true;
+	graph_operators->follow_column(p_index, p_position - old_origin);
 	_layout_column(p_index);
 	graph_operators->layout();
 	updating = was_updating;
@@ -1010,10 +1025,13 @@ void VFXGraph::_node_moved(int p_column, int p_context) {
 	ERR_FAIL_INDEX(p_column, int(columns.size()));
 	// A dragged node takes the rest of its column along.
 	Column &column = columns[p_column];
+	const Vector2 old_origin = column.origin;
 	column.origin = (column.nodes[p_context]->get_position_offset() - column.offsets[p_context]) / EDSCALE;
 	column.dragged = true;
 	const bool was_updating = updating;
 	updating = true;
+	// The placed operators too (committed with the column when the drag ends).
+	graph_operators->follow_column(p_column, column.origin - old_origin);
 	for (int c = 0; c < CONTEXT_MAX; c++) {
 		if (c != p_context) {
 			column.nodes[c]->set_position_offset(column.origin * EDSCALE + column.offsets[c]);

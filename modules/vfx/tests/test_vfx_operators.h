@@ -41,6 +41,7 @@
 
 #ifdef TOOLS_ENABLED
 #include "../editor/vfx_graph.h"
+#include "../editor/vfx_graph_operators.h"
 #include "../editor/vfx_parameter_panel.h"
 
 #include "scene/gui/button.h"
@@ -3375,6 +3376,43 @@ TEST_CASE("[VFX] Operators: a copied emitter moves the placed operators with its
 	CHECK(placed->get_meta("_vfx_graph_position", Variant()) == Variant(Vector2(100, 400)));
 	// One without a saved position keeps the default layout under its column.
 	CHECK_FALSE(copied_unplaced->has_meta("_vfx_graph_position"));
+}
+
+TEST_CASE("[VFX] Operators: a moved column takes its placed operators along") {
+	Ref<VFXEmitter> emitter;
+	emitter.instantiate();
+	Ref<VFXOperatorConstant> placed;
+	placed.instantiate();
+	placed->set_meta("_vfx_graph_position", Vector2(100, 400));
+	Ref<VFXOperatorConstant> unplaced;
+	unplaced.instantiate();
+	Ref<VFXOperatorConstant> dragged;
+	dragged.instantiate();
+	dragged->set_meta("_vfx_graph_position", Vector2(50, 50));
+	emitter->add_operator(placed, 1);
+	emitter->add_operator(unplaced, 2);
+	emitter->add_operator(dragged, 3);
+
+	HashSet<ObjectID> already_moved;
+	already_moved.insert(dragged->get_instance_id());
+	LocalVector<VFXGraphOperators::PositionChange> moves;
+	VFXGraphOperators::get_column_follow_moves(emitter, Vector2(200, -20), already_moved, moves);
+
+	// Only the placed one that the drag did not move: from its saved place by the column's delta.
+	VFX_REQUIRE(moves.size() == 1);
+	CHECK(moves[0].op == placed);
+	CHECK(moves[0].position == Vector2(300, 380));
+	CHECK(moves[0].old_position == Variant(Vector2(100, 400)));
+	// Nothing is saved by the helper itself.
+	CHECK(placed->get_meta("_vfx_graph_position", Variant()) == Variant(Vector2(100, 400)));
+	CHECK_FALSE(unplaced->has_meta("_vfx_graph_position"));
+
+	// A null emitter and no delta change nothing.
+	moves.clear();
+	VFXGraphOperators::get_column_follow_moves(Ref<VFXEmitter>(), Vector2(200, -20), already_moved, moves);
+	CHECK(moves.is_empty());
+	VFXGraphOperators::get_column_follow_moves(emitter, Vector2(), HashSet<ObjectID>(), moves);
+	CHECK(moves.is_empty());
 }
 
 TEST_CASE("[VFX] Operators: undoing a rename puts back what already named the new name") {

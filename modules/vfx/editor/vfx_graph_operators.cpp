@@ -1152,6 +1152,35 @@ void VFXGraphOperators::take_moved_nodes(LocalVector<PositionChange> &r_changes)
 	}
 }
 
+void VFXGraphOperators::get_column_follow_moves(const Ref<VFXEmitter> &p_emitter, const Vector2 &p_delta, const HashSet<ObjectID> &p_already_moved, LocalVector<PositionChange> &r_moves) {
+	if (p_emitter.is_null() || p_delta == Vector2()) {
+		return;
+	}
+	for (const int id : p_emitter->get_operator_ids()) {
+		const Ref<VFXOperator> op = p_emitter->get_operator(id);
+		if (op.is_null() || p_already_moved.has(op->get_instance_id())) {
+			continue;
+		}
+		const Variant saved = get_position_meta(op);
+		if (saved.get_type() != Variant::VECTOR2) {
+			continue; // Laid out under the column: it follows by itself.
+		}
+		PositionChange change;
+		change.op = op;
+		change.position = Vector2(saved) + p_delta;
+		change.old_position = saved;
+		r_moves.push_back(change);
+	}
+}
+
+void VFXGraphOperators::follow_column(int p_column, const Vector2 &p_delta) {
+	for (OperatorNode &entry : nodes) {
+		if (entry.column == p_column && entry.saved_position && !entry.dragged) {
+			entry.node->set_position_offset(entry.node->get_position_offset() + p_delta * EDSCALE);
+		}
+	}
+}
+
 bool VFXGraphOperators::take_select_after_rebuild(int &r_column, int &r_operator) {
 	const SelectedOperator selected = select_after_rebuild;
 	select_after_rebuild = SelectedOperator();

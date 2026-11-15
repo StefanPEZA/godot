@@ -33,6 +33,7 @@
 #include "../vfx_emitter.h"
 
 #include "core/object/object.h"
+#include "core/templates/hash_set.h"
 #include "core/templates/local_vector.h"
 #include "core/variant/typed_array.h"
 
@@ -300,6 +301,13 @@ public:
 	PopupMenu *get_add_menu();
 	// The operator nodes moved since the last call.
 	void take_moved_nodes(LocalVector<PositionChange> &r_changes);
+	// A column moved by `p_delta` (unscaled units): the placed operators of its emitter move
+	// by the same delta, except the ones in `p_already_moved` (dragged by themselves in the same
+	// drag). Nothing is saved here.
+	static void get_column_follow_moves(const Ref<VFXEmitter> &p_emitter, const Vector2 &p_delta, const HashSet<ObjectID> &p_already_moved, LocalVector<PositionChange> &r_moves);
+	// While a column is dragged: the nodes of its placed operators move with it (those not
+	// dragged themselves), so the drop does not make them jump.
+	void follow_column(int p_column, const Vector2 &p_delta);
 	// The operator to select after a rebuild, if its node exists.
 	bool take_select_after_rebuild(int &r_column, int &r_operator);
 };
