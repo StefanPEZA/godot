@@ -101,6 +101,9 @@ static String _track_label(const SequenceTrack *p_track) {
 	return p_track->get_track_name().is_empty() ? p_track->get_class() : p_track->get_track_name();
 }
 
+SequencePlayer::SourceSuspensionMap *SequencePlayer::source_suspensions = nullptr;
+LocalVector<ObjectID> *SequencePlayer::camera_holders = nullptr;
+
 double SequencePlayer::_get_length() const {
 	return sequence.is_valid() ? sequence->get_length() : 0.0;
 }
@@ -133,13 +136,38 @@ void SequencePlayer::restore_scene_state() {
 	const bool restore_3d = saved_camera_3d;
 	const ObjectID previous_3d = previous_camera_3d;
 	const bool previous_3d_was_current = previous_camera_3d_was_current;
+	const ObjectID last_3d = last_camera_3d;
 	saved_camera_3d = false;
 	previous_camera_3d = ObjectID();
 	previous_camera_3d_was_current = false;
+	last_camera_3d = ObjectID();
 	LocalVector<CameraFlag> flags = std::move(cut_camera_flags);
 #endif // _3D_DISABLED
 	LocalVector<AudioVoice> voices = std::move(audio_voices);
-	LocalVector<SuspendedSource> sources = std::move(suspended_sources);
+	LocalVector<ObjectID> sources = std::move(suspended_sources);
+
+	// Players that recorded this player's cut camera as the one to restore take this player's
+	// previous camera instead: that cut camera is a cinematic one, and once this player is done
+	// the camera from before it is the one to go back to. With several players cutting on one
+	// viewport, whichever stops last then puts back the camera from before any cut.
+	_release_cameras();
+	if (camera_holders) {
+		for (const ObjectID &id : *camera_holders) {
+			SequencePlayer *other = ObjectDB::get_instance<SequencePlayer>(id);
+			if (!other) {
+				continue;
+			}
+			if (restore_2d && last_2d.is_valid() && other->saved_camera_2d && other->previous_camera_2d == last_2d) {
+				other->previous_camera_2d = previous_2d;
+			}
+#ifndef _3D_DISABLED
+			if (restore_3d && last_3d.is_valid() && other->saved_camera_3d && other->previous_camera_3d == last_3d) {
+				other->previous_camera_3d = previous_3d;
+				other->previous_camera_3d_was_current = previous_3d_was_current;
+			}
+#endif // _3D_DISABLED
+		}
+	}
 
 	// Audio: stop what this player started; give the players their own stream, volume and pitch
 	// back unless something else assigned a stream since.
@@ -162,37 +190,43 @@ void SequencePlayer::restore_scene_state() {
 		});
 	}
 
-	// Cameras.
+	// Cameras. The viewport is given back only while this player's last cut is still current:
+	// otherwise another player (or the game) made a camera current since, and keeps it.
 	if (restore_2d) {
-		Camera2D *previous = ObjectDB::get_instance<Camera2D>(previous_2d);
-		if (previous) {
-			if (previous->is_inside_tree() && previous->is_enabled() && !previous->is_current()) {
-				previous->make_current();
-			}
-		} else if (previous_2d.is_null()) {
-			// No camera was current: release the cut camera. Camera2D::clear_current() hands the
-			// viewport to the next enabled Camera2D, if any (upstream offers no "none").
-			Camera2D *last = ObjectDB::get_instance<Camera2D>(last_2d);
-			if (last && last->is_inside_tree() && last->is_current()) {
+		Camera2D *last = ObjectDB::get_instance<Camera2D>(last_2d);
+		if (last && last->is_inside_tree() && last->is_current()) {
+			Camera2D *previous = ObjectDB::get_instance<Camera2D>(previous_2d);
+			if (previous) {
+				if (previous->is_inside_tree() && previous->is_enabled() && !previous->is_current()) {
+					previous->make_current();
+				}
+			} else if (previous_2d.is_null()) {
+				// No camera was current: release the cut camera. Camera2D::clear_current() hands
+				// the viewport to the next enabled Camera2D, if any (upstream offers no "none").
 				last->clear_current();
 			}
 		}
 	}
 #ifndef _3D_DISABLED
 	if (restore_3d) {
+		// Read from the viewport: in the edited scene Camera3D::is_current() reads the flag.
+		const auto is_viewport_camera = [](const Camera3D *p_camera) {
+			return p_camera && p_camera->is_inside_tree() && p_camera->get_viewport()->get_camera_3d() == p_camera;
+		};
+		const bool owns_viewport = is_viewport_camera(ObjectDB::get_instance<Camera3D>(last_3d));
 		// A previous camera whose own `current` flag was false (possible only in the edited
 		// scene, where is_current() reads the flag) is not made current: that would set the
 		// flag, which is saved with the scene.
 		Camera3D *previous = ObjectDB::get_instance<Camera3D>(previous_3d);
-		if (previous && previous->is_inside_tree() && previous_3d_was_current) {
+		if (owns_viewport && previous && previous->is_inside_tree() && previous_3d_was_current) {
 			previous->make_current();
 		}
 		// Clear the `current` flag the cuts set on cameras that did not have it. Without the
 		// enable_next fallback: with no previous camera, the viewport is left without one, as
-		// before playback.
+		// before playback. A camera someone else made current since keeps its flag.
 		for (const CameraFlag &flag : flags) {
 			Camera3D *camera = ObjectDB::get_instance<Camera3D>(flag.camera);
-			if (camera && !flag.was_current && flag.camera != previous_3d) {
+			if (camera && !flag.was_current && flag.camera != previous_3d && (owns_viewport || !is_viewport_camera(camera))) {
 				camera->clear_current(false);
 			}
 		}
@@ -200,11 +234,8 @@ void SequencePlayer::restore_scene_state() {
 #endif // _3D_DISABLED
 
 	// Source mixers.
-	for (const SuspendedSource &suspended : sources) {
-		AnimationMixer *source = ObjectDB::get_instance<AnimationMixer>(suspended.source);
-		if (source) {
-			source->set_active(suspended.was_active);
-		}
+	for (const ObjectID &source : sources) {
+		_release_source(source);
 	}
 
 #ifndef _3D_DISABLED
@@ -224,31 +255,81 @@ void SequencePlayer::restore_scene_state() {
 }
 
 void SequencePlayer::_suspend_sources() {
-	// Recorded first, then deactivated: deactivating emits `caches_cleared`, whose handlers may
-	// re-enter (the callers re-check `generation`), so the loop below re-reads the size.
+	// Every suspension is counted before any source is deactivated: deactivating emits
+	// `caches_cleared`, whose handlers may re-enter (the callers re-check `generation`) and stop
+	// this or another player, so the loop below re-reads the size.
 	const uint32_t first = suspended_sources.size();
 	for (const KeyValue<ObjectID, ObjectID> &E : mixers) {
-		bool known = false;
-		for (const SuspendedSource &suspended : suspended_sources) {
-			if (suspended.source == E.key) {
-				known = true;
-				break;
-			}
-		}
 		const AnimationMixer *source = ObjectDB::get_instance<AnimationMixer>(E.key);
-		if (known || !source) {
+		if (!source || suspended_sources.has(E.key)) {
 			continue;
 		}
-		SuspendedSource suspended;
-		suspended.source = E.key;
-		suspended.was_active = source->is_active();
-		suspended_sources.push_back(suspended);
+		suspended_sources.push_back(E.key);
+		if (!source_suspensions) {
+			source_suspensions = memnew(SourceSuspensionMap);
+		}
+		SourceSuspension *suspension = source_suspensions->getptr(E.key);
+		if (!suspension) {
+			SourceSuspension first_suspension;
+			first_suspension.was_active = source->is_active();
+			suspension = &source_suspensions->insert(E.key, first_suspension)->value;
+		}
+		suspension->count++;
 	}
 	for (uint32_t i = first; i < suspended_sources.size(); i++) {
-		AnimationMixer *source = ObjectDB::get_instance<AnimationMixer>(suspended_sources[i].source);
-		if (source) {
+		// Still suspended by someone (a handler may have released it meanwhile).
+		const ObjectID id = suspended_sources[i];
+		AnimationMixer *source = ObjectDB::get_instance<AnimationMixer>(id);
+		if (source && source->is_active() && source_suspensions && source_suspensions->has(id)) {
 			source->set_active(false);
 		}
+	}
+}
+
+void SequencePlayer::_release_source(ObjectID p_source) {
+	SourceSuspension *suspension = source_suspensions ? source_suspensions->getptr(p_source) : nullptr;
+	if (!suspension) {
+		return;
+	}
+	suspension->count--;
+	if (suspension->count > 0) {
+		return; // Another player still drives it.
+	}
+	const bool was_active = suspension->was_active;
+	source_suspensions->erase(p_source);
+	if (source_suspensions->is_empty()) {
+		memdelete(source_suspensions);
+		source_suspensions = nullptr;
+	}
+	AnimationMixer *source = ObjectDB::get_instance<AnimationMixer>(p_source);
+	if (source) {
+		source->set_active(was_active); // Last: runs user code.
+	}
+}
+
+void SequencePlayer::_hold_cameras() {
+	if (holding_cameras) {
+		return;
+	}
+	holding_cameras = true;
+	if (!camera_holders) {
+		camera_holders = memnew(LocalVector<ObjectID>);
+	}
+	camera_holders->push_back(get_instance_id());
+}
+
+void SequencePlayer::_release_cameras() {
+	if (!holding_cameras) {
+		return;
+	}
+	holding_cameras = false;
+	if (!camera_holders) {
+		return;
+	}
+	camera_holders->erase(get_instance_id());
+	if (camera_holders->is_empty()) {
+		memdelete(camera_holders);
+		camera_holders = nullptr;
 	}
 }
 
@@ -448,7 +529,15 @@ void SequencePlayer::_collect_warnings(const Sequence *p_sequence, Node *p_root,
 
 Vector<String> SequencePlayer::_get_binding_warnings() const {
 	Vector<String> warnings;
-	if (!is_inside_tree() || sequence.is_null()) {
+	if (sequence.is_null()) {
+		return warnings;
+	}
+	// set_sequence() and the mutators of sequences, tracks and clips refuse cycles; data built
+	// around them could still hold one.
+	if (sequence->has_cycle()) {
+		warnings.push_back(vformat(RTR("The sequence contains itself through its sub-sequence clips: nested sequences are only evaluated down to a depth of %d."), MAX_SUB_SEQUENCE_DEPTH));
+	}
+	if (!is_inside_tree()) {
 		return warnings;
 	}
 	Node *root = get_node_or_null(root_node);
@@ -517,22 +606,19 @@ void SequencePlayer::_rebind() {
 		update_configuration_warnings();
 	}
 
-	// Suspended sources no track uses any more get their `active` back now, not at the end of
-	// playback. Taken out of the list first: restoring can run user code.
-	LocalVector<SuspendedSource> dropped;
+	// Suspended sources no track uses any more are released now, not at the end of playback.
+	// Taken out of the list first: restoring can run user code.
+	LocalVector<ObjectID> dropped;
 	for (uint32_t i = 0; i < suspended_sources.size();) {
-		if (mixers.has(suspended_sources[i].source)) {
+		if (mixers.has(suspended_sources[i])) {
 			i++;
 		} else {
 			dropped.push_back(suspended_sources[i]);
 			suspended_sources.remove_at_unordered(i);
 		}
 	}
-	for (const SuspendedSource &suspended : dropped) {
-		AnimationMixer *source = ObjectDB::get_instance<AnimationMixer>(suspended.source);
-		if (source) {
-			source->set_active(suspended.was_active);
-		}
+	for (const ObjectID &source : dropped) {
+		_release_source(source);
 	}
 
 	if (playing) {
@@ -581,13 +667,27 @@ void SequencePlayer::_push_animation_clip(TrackBinding &r_binding, const Sequenc
 	r_binding.mixer->push_instance(animation_name, local_time, delta, p_weight, seeked);
 }
 
+int SequencePlayer::_find_ended_clip(const SequenceTrack *p_track, int p_previous, double p_prev, double p_lookup_time, double p_time, bool p_seeked) {
+	if (p_seeked) {
+		// Nothing is active, so this clip has ended; before the first clip this is -1.
+		return p_track->find_last_started_clip(p_lookup_time);
+	}
+	if (p_previous < 0 || p_prev < 0.0 || p_previous >= p_track->get_clip_count()) {
+		return -1;
+	}
+	const double end = p_track->get_clip(p_previous)->get_end();
+	return end > p_prev && end <= p_time ? p_previous : -1;
+}
+
 void SequencePlayer::_evaluate_animation_track(const SequenceAnimationTrack *p_track, double p_prev, double p_lookup_time, double p_time, bool p_seeked) {
 	TrackBinding *binding = bindings.getptr(p_track->get_instance_id());
 	if (!binding || !binding->mixer) {
 		return; // Unresolved path.
 	}
-	if (!ObjectDB::get_instance(binding->target)) {
-		bindings_dirty = true; // The source was freed: rebind on the next evaluation.
+	const Node *source = ObjectDB::get_instance<Node>(binding->target);
+	if (!source || !source->is_inside_tree()) {
+		// Freed or removed from the tree: rebind on the next evaluation, which unbinds it.
+		bindings_dirty = true;
 		return;
 	}
 
@@ -603,30 +703,47 @@ void SequencePlayer::_evaluate_animation_track(const SequenceAnimationTrack *p_t
 			_push_animation_clip(*binding, clip, active[i].weight, p_prev, p_lookup_time, p_time, p_seeked);
 		}
 	}
-
-	// Leaving a clip during continuous playback, with no clip of the track active now: apply
-	// it once more at its end, so its final pose and the keys between the previous time and
-	// its end are not skipped by a frame that jumps past the end. A step from "before the
-	// start" (a negative previous time: a start, a loop wrap, or entering a sub-sequence clip)
-	// comes from elsewhere and leaves nothing.
-	if (count > 0 || previous < 0 || p_seeked || p_prev < 0.0 || previous >= p_track->get_clip_count()) {
+	if (count > 0) {
 		return;
 	}
-	const Ref<SequenceClip> clip_ref = p_track->get_clip(previous);
+
+	// No clip is active: apply the one that ended once more at its end (see
+	// _find_ended_clip()), with the weight it has just before its end.
+	const int ended = _find_ended_clip(p_track, previous, p_prev, p_lookup_time, p_time, p_seeked);
+	if (ended < 0) {
+		return;
+	}
+	const Ref<SequenceClip> clip_ref = p_track->get_clip(ended);
 	const SequenceAnimationClip *clip = Object::cast_to<SequenceAnimationClip>(clip_ref.ptr());
-	if (!clip || clip->get_end() <= p_prev || clip->get_end() > p_time) {
+	if (!clip) {
 		return;
 	}
 	const double end_lookup_time = clip->get_end() - CMP_EPSILON;
 	const int end_count = p_track->get_active_clips(end_lookup_time, active);
 	for (int i = 0; i < end_count; i++) {
-		if (active[i].index == previous) {
-			_push_animation_clip(*binding, clip, active[i].weight, p_prev, end_lookup_time, clip->get_end(), false);
+		if (active[i].index == ended) {
+			_push_animation_clip(*binding, clip, active[i].weight, p_prev, end_lookup_time, clip->get_end(), p_seeked);
 		}
 	}
 }
 
-void SequencePlayer::_evaluate_sequence(const Ref<Sequence> &p_sequence, double p_prev, double p_time, bool p_seeked, int p_depth, double p_lookup_limit, double p_rate) {
+void SequencePlayer::_evaluate_sub_sequence_clip(const SequenceSubSequenceClip *p_clip, double p_prev, double p_time, double p_lookup_time, bool p_seeked, int p_depth, double p_rate, bool p_animation_only) {
+	const Ref<Sequence> child = p_clip->get_sequence();
+	if (child.is_null()) {
+		return;
+	}
+	// The true time, clamped into the clip: the child applies its own lookup epsilon. A step
+	// that enters the clip enters everything active in the child: "before the start".
+	const double clip_time = MIN(p_time, p_clip->get_end());
+	const double child_time = p_clip->get_local_time(clip_time);
+	const double child_prev = p_prev < p_clip->get_start() ? -1.0 : p_clip->get_local_time(MIN(p_prev, clip_time));
+	// The child looks up just before where this clip's lookup lands (at most just before the
+	// clip end), so a child clip ending where this clip trims the child is still found.
+	const double child_limit = MIN(p_clip->get_local_time(p_lookup_time), p_clip->get_local_time(p_clip->get_end()) - CMP_EPSILON);
+	_evaluate_sequence(child, child_prev, child_time, p_seeked, p_depth + 1, child_limit, p_rate * p_clip->get_speed(), p_animation_only);
+}
+
+void SequencePlayer::_evaluate_sequence(const Ref<Sequence> &p_sequence, double p_prev, double p_time, bool p_seeked, int p_depth, double p_lookup_limit, double p_rate, bool p_animation_only) {
 	if (p_depth >= MAX_SUB_SEQUENCE_DEPTH) {
 		return;
 	}
@@ -644,6 +761,31 @@ void SequencePlayer::_evaluate_sequence(const Ref<Sequence> &p_sequence, double 
 
 		if (const SequenceAnimationTrack *animation_track = Object::cast_to<SequenceAnimationTrack>(track.ptr())) {
 			_evaluate_animation_track(animation_track, prev, lookup_time, time, p_seeked);
+		} else if (const SequenceSubSequenceTrack *sub_track = Object::cast_to<SequenceSubSequenceTrack>(track.ptr())) {
+			TrackBinding *binding = bindings.getptr(track->get_instance_id());
+			const int index = sub_track->find_clip_at(lookup_time);
+			const int previous = binding ? binding->last_clip : -1;
+			if (binding) {
+				binding->last_clip = index;
+			}
+			if (index >= 0) {
+				const Ref<SequenceClip> clip_ref = sub_track->get_clip(index);
+				if (const SequenceSubSequenceClip *clip = Object::cast_to<SequenceSubSequenceClip>(clip_ref.ptr())) {
+					_evaluate_sub_sequence_clip(clip, prev, time, lookup_time, p_seeked, p_depth, p_rate, p_animation_only);
+				}
+				continue;
+			}
+			// No clip is active: evaluate the child of the one that ended once more at the clip's
+			// end (see _find_ended_clip()), poses only.
+			const int ended = _find_ended_clip(sub_track, previous, prev, lookup_time, time, p_seeked);
+			if (ended >= 0) {
+				const Ref<SequenceClip> clip_ref = sub_track->get_clip(ended);
+				if (const SequenceSubSequenceClip *clip = Object::cast_to<SequenceSubSequenceClip>(clip_ref.ptr())) {
+					_evaluate_sub_sequence_clip(clip, prev, clip->get_end(), clip->get_end(), p_seeked, p_depth, p_rate, true);
+				}
+			}
+		} else if (p_animation_only) {
+			continue; // Cuts and audio of a clip that is no longer active do not apply.
 		} else if (const SequenceCameraCutTrack *cut_track = Object::cast_to<SequenceCameraCutTrack>(track.ptr())) {
 			// The shallowest active cut wins; at equal depth, the first in walk order.
 			if (cut_candidate.is_valid() && cut_candidate_depth <= p_depth) {
@@ -672,29 +814,6 @@ void SequencePlayer::_evaluate_sequence(const Ref<Sequence> &p_sequence, double 
 			pending.local_time = clip->get_local_time(lookup_time);
 			pending.rate = p_rate;
 			pending_audio.push_back(pending);
-		} else if (const SequenceSubSequenceTrack *sub_track = Object::cast_to<SequenceSubSequenceTrack>(track.ptr())) {
-			const int index = sub_track->find_clip_at(lookup_time);
-			if (index < 0) {
-				continue;
-			}
-			const Ref<SequenceClip> clip_ref = sub_track->get_clip(index);
-			const SequenceSubSequenceClip *clip = Object::cast_to<SequenceSubSequenceClip>(clip_ref.ptr());
-			if (!clip) {
-				continue;
-			}
-			const Ref<Sequence> child = clip->get_sequence();
-			if (child.is_null()) {
-				continue;
-			}
-			// The true time, clamped into the clip: the child applies its own lookup epsilon. A
-			// step that enters the clip enters everything active in the child: "before the start".
-			const double clip_time = MIN(time, clip->get_end());
-			const double child_time = clip->get_local_time(clip_time);
-			const double child_prev = prev < clip->get_start() ? -1.0 : clip->get_local_time(MIN(prev, clip_time));
-			// The child looks up just before where this clip's lookup lands (at most just before
-			// the clip end), so a child clip ending where this clip trims the child is still found.
-			const double child_limit = MIN(clip->get_local_time(lookup_time), clip->get_local_time(clip->get_end()) - CMP_EPSILON);
-			_evaluate_sequence(child, child_prev, child_time, p_seeked, p_depth + 1, child_limit, p_rate * clip->get_speed());
 		}
 	}
 }
@@ -842,7 +961,7 @@ bool SequencePlayer::_evaluate(double p_prev_time, double p_time, bool p_seeked,
 		cut_candidate = ObjectID();
 		cut_candidate_depth = MAX_SUB_SEQUENCE_DEPTH;
 		pending_audio.clear();
-		_evaluate_sequence(evaluated, p_prev_time, p_time, p_seeked, 0, Math::INF, 1.0);
+		_evaluate_sequence(evaluated, p_prev_time, p_time, p_seeked, 0, Math::INF, 1.0, false);
 		for (const KeyValue<ObjectID, ObjectID> &E : mixers) {
 			// Looked up again: a script setter run by an earlier mixer's apply() may free one.
 			SequenceMixer *mixer = ObjectDB::get_instance<SequenceMixer>(E.value);
@@ -914,6 +1033,7 @@ bool SequencePlayer::_make_camera_current(Node *p_camera) {
 			const Camera2D *previous = camera->get_viewport()->get_camera_2d();
 			previous_camera_2d = previous ? previous->get_instance_id() : ObjectID();
 			saved_camera_2d = true;
+			_hold_cameras();
 		}
 		last_camera_2d = camera->get_instance_id();
 		camera->make_current();
@@ -927,8 +1047,10 @@ bool SequencePlayer::_make_camera_current(Node *p_camera) {
 			// Outside the edited scene that is true; inside it, is_current() reads the flag.
 			previous_camera_3d_was_current = previous && previous->is_current();
 			saved_camera_3d = true;
+			_hold_cameras();
 		}
 		const ObjectID id = camera->get_instance_id();
+		last_camera_3d = id;
 		bool known = false;
 		for (const CameraFlag &flag : cut_camera_flags) {
 			if (flag.camera == id) {
@@ -955,8 +1077,8 @@ bool SequencePlayer::_apply_cut(ObjectID p_self, uint64_t p_evaluation) {
 		return true; // No active cut (a gap keeps the last camera), or no change.
 	}
 	Node *camera = ObjectDB::get_instance<Node>(camera_id);
-	if (!camera) {
-		bindings_dirty = true; // Freed.
+	if (!camera || !camera->is_inside_tree()) {
+		bindings_dirty = true; // Freed or removed from the tree: rebind (and unbind it).
 		return true;
 	}
 	if (!_make_camera_current(camera)) {
@@ -1021,14 +1143,14 @@ bool SequencePlayer::_apply_audio(bool p_seeked, ObjectID p_self, uint64_t p_eva
 	for (uint32_t i = 0; i < pending_audio.size(); i++) {
 		const PendingAudio pending = pending_audio[i];
 		Node *node = ObjectDB::get_instance<Node>(pending.player);
-		if (!node) {
-			bindings_dirty = true; // Freed.
+		if (!node || !node->is_inside_tree()) {
+			bindings_dirty = true; // Freed or removed from the tree: rebind (and unbind it).
 			continue;
 		}
 		// Looked up again: user code since the walk may have edited the sequence.
 		const SequenceAudioClip *clip = ObjectDB::get_instance<SequenceAudioClip>(pending.clip);
 		const Ref<AudioStream> stream = clip ? clip->get_stream() : Ref<AudioStream>();
-		if (stream.is_null() || !node->is_inside_tree()) {
+		if (stream.is_null()) {
 			continue; // A clip without a stream is silent (and reported).
 		}
 		int index = _find_voice(pending.player);
@@ -1395,9 +1517,15 @@ void SequencePlayer::advance(double p_delta) {
 	_update_processing();
 	const ObjectID self = get_instance_id();
 	const uint64_t transport = generation;
-	restore_scene_state();
-	if (!_is_unchanged(self, transport)) {
-		return; // Restoring ran user code that took over.
+	// When the run ends here, the scene state is kept: the main loop still renders this frame
+	// (and Movie Maker writes it) after the quit request, and it must show the last cut, not the
+	// restored camera. Leaving the tree during the teardown restores it.
+	const bool quitting = quit_on_finish && !editor && is_inside_tree();
+	if (!quitting) {
+		restore_scene_state();
+		if (!_is_unchanged(self, transport)) {
+			return; // Restoring ran user code that took over.
+		}
 	}
 	if (!editor) {
 		if (!_emit_checked(SNAME("finished"))) {
@@ -1405,6 +1533,8 @@ void SequencePlayer::advance(double p_delta) {
 		}
 		if (quit_on_finish && !playing && is_inside_tree()) {
 			get_tree()->quit();
+		} else if (quitting) {
+			restore_scene_state(); // A handler turned quit_on_finish off: a normal end after all.
 		}
 	}
 }

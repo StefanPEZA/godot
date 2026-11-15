@@ -10,7 +10,8 @@
 		- The current camera, when a [SequenceCameraCutTrack] makes a cut.
 		- The audio player nodes used by [SequenceAudioTrack]s: their stream, volume and pitch scale.
 		- The [member AnimationMixer.active] flag of every [AnimationMixer] used by a [SequenceAnimationTrack]. These source mixers are deactivated while the sequence plays so that they do not fight it. Only mixers the sequence actually uses are touched.
-		When the player is stopped with [method stop], reaches the end of the sequence without looping, or leaves the scene tree, the camera that was current before the first cut is made current again, the streams the sequence started are stopped, the audio players get their previous stream, volume and pitch back, and the source mixers get their previous [member AnimationMixer.active] value back. Animated property values are left as they are, as with [AnimationPlayer].
+		When the player is stopped with [method stop], reaches the end of the sequence without looping (unless [member quit_on_finish] ends the run), or leaves the scene tree, the camera that was current before the first cut is made current again, the streams the sequence started are stopped, the audio players get their previous stream, volume and pitch back, and the source mixers get their previous [member AnimationMixer.active] value back. Animated property values are left as they are, as with [AnimationPlayer].
+		Several players can run at once. A source mixer used by more than one of them is reactivated only when the last of them lets go of it. A player gives the camera back only if its own cut camera is still current; if another player cut since, that player keeps the camera and, when it stops, goes back to the camera that was current before either of them cut.
 		[b]Evaluation.[/b] Each time the clock moves, the player applies the animation tracks first, then makes the camera cut (so a newly current camera is already in its animated pose on that frame), then starts, re-seeks or stops audio, and finally emits events. Nested sequences are evaluated recursively with the same [member root_node].
 		[b]Editor.[/b] In the editor the player never processes by itself, never autoplays, and does not emit [signal event] or [signal finished]; the Sequencer dock drives it instead.
 		If a path does not resolve, a node has the wrong type, an animation is missing or an audio clip has no stream, the affected clip is skipped, a warning is printed once per change, and the node shows a configuration warning in the editor.
@@ -24,7 +25,7 @@
 			<description>
 				Moves the clock forward by [param delta] seconds multiplied by [member speed_scale] and applies the sequence. Does nothing if the player is not playing or has no [member sequence]. Negative values of [param delta] are treated as [code]0.0[/code].
 				This is called automatically for [constant PROCESS_CALLBACK_IDLE] and [constant PROCESS_CALLBACK_PHYSICS]. With [constant PROCESS_CALLBACK_MANUAL] you must call it yourself, for example with a fixed time step. Events are emitted for the time range [code](previous time, new time[rb][/code].
-				When the clock reaches the end of the sequence, the final frame is applied at exactly the sequence's length. Then, if [member loop] is [code]true[/code], the clock wraps around (keeping any overshoot) and the events of the wrapped range are emitted; otherwise playback stops, the scene state is restored and [signal finished] is emitted.
+				When the clock reaches the end of the sequence, the final frame is applied at exactly the sequence's length. Then, if [member loop] is [code]true[/code], the clock wraps around (keeping any overshoot) and the events of the wrapped range are emitted; otherwise playback stops, the scene state is restored (unless [member quit_on_finish] ends the run) and [signal finished] is emitted.
 			</description>
 		</method>
 		<method name="is_playing" qualifiers="const">
@@ -54,7 +55,8 @@
 			<param index="0" name="time" type="float" />
 			<param index="1" name="fire_events" type="bool" default="false" />
 			<description>
-				Moves the clock to [param time] seconds, clamped to [code][lb]0, length[rb][/code], and applies the sequence at that time. It does not change whether the player is playing. Audio starts only while the player is playing: in a running game, seeking while playing starts or re-seeks the audio streams at the new position, while in the editor a seek never starts audio, so scrubbing is silent.
+				Moves the clock to [param time] seconds, clamped to [code][lb]0, length[rb][/code], and applies the sequence at that time. It does not change whether the player is playing.
+				The pose depends only on [param time], not on what was played or sought before: an animation track that has no active clip at [param time] applies its last clip that ended before it, at that clip's end (also inside nested sequences), as continuous playback leaves it. For example, seeking to the end of the sequence to skip a cutscene puts every actor at the end of its last animation. Before a track's first clip, the properties it animates are left as they are. Audio starts only while the player is playing: in a running game, seeking while playing starts or re-seeks the audio streams at the new position, while in the editor a seek never starts audio, so scrubbing is silent.
 				Events do not fire on a seek unless [param fire_events] is [code]true[/code]. With [param fire_events], a forward seek emits the events in the range [code](current_time, time[rb][/code], including those of nested sequences. A backward seek never fires events, whatever [param fire_events] is. Events are never fired in the editor.
 			</description>
 		</method>
@@ -80,12 +82,13 @@
 		</member>
 		<member name="quit_on_finish" type="bool" setter="set_quit_on_finish" getter="get_quit_on_finish" default="false">
 			If [code]true[/code], the scene tree quits when the sequence finishes (not when it loops or is stopped). Useful with Movie Maker mode, which already fixes the frame step, so a movie ends together with the sequence.
+			When the sequence finishes this way, the scene state is not restored before [signal finished] and the quit request: the frame rendered after the last evaluation (the last frame of the movie) still shows the final camera cut. The state is restored when the player leaves the scene tree as the game shuts down. If a [signal finished] handler sets this property to [code]false[/code], the state is restored right after the handler returns.
 		</member>
 		<member name="root_node" type="NodePath" setter="set_root_node" getter="get_root_node" default="NodePath(&quot;..&quot;)">
 			The node that every [NodePath] in the [member sequence] is relative to: the cameras, animation mixers and audio players of its clips and tracks, including those of nested sequences.
 		</member>
 		<member name="sequence" type="Sequence" setter="set_sequence" getter="get_sequence">
-			The [Sequence] to play. A sequence that contains itself through its sub-sequence clips is rejected with an error. Setting it to [code]null[/code] ends playback and restores the scene state.
+			The [Sequence] to play. A sequence that contains itself through its sub-sequence clips is rejected with an error (the sequence, track and clip setters already refuse to create such a cycle; if one exists anyway, the node shows a configuration warning). Setting it to [code]null[/code] ends playback and restores the scene state.
 		</member>
 		<member name="speed_scale" type="float" setter="set_speed_scale" getter="get_speed_scale" default="1.0">
 			The speed at which the clock runs, as a multiplier of real time. [code]2.0[/code] plays twice as fast and [code]0.0[/code] holds the current frame. Negative values are clamped to [code]0.0[/code]. Audio pitch follows it, so streams stay in sync.
@@ -108,7 +111,7 @@
 		</signal>
 		<signal name="finished">
 			<description>
-				Emitted when playback reaches the end of the sequence and stops, after the scene state has been restored. Not emitted when [member loop] is [code]true[/code], when [method stop] is called, or in the editor.
+				Emitted when playback reaches the end of the sequence and stops, after the scene state has been restored; with [member quit_on_finish], the state is kept instead (see there). Not emitted when [member loop] is [code]true[/code], when [method stop] is called, or in the editor.
 			</description>
 		</signal>
 		<signal name="started">

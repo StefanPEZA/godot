@@ -1165,10 +1165,11 @@ TEST_CASE("[SceneTree][Sequencer] Clips land exactly on their last frame") {
 		CHECK(target->get_position().x == doctest::Approx(100.0).epsilon(1e-9));
 		CHECK_FALSE(target->is_visible());
 
-		// A seek past the end does not apply the clip it left.
+		// A seek past the end applies the clip it left at its end too, whatever came before.
 		player->seek(1.9);
 		player->seek(2.3);
-		CHECK(target->get_position().x == doctest::Approx(90.0));
+		CHECK(target->get_position().x == doctest::Approx(100.0).epsilon(1e-9));
+		CHECK_FALSE(target->is_visible());
 		memdelete(player);
 	}
 
@@ -2189,6 +2190,380 @@ TEST_CASE("[SceneTree][Sequencer] Internal mixers take no part in reset on save"
 	REQUIRE(bound);
 	CHECK(bound->has_animation("RESET"));
 	CHECK_FALSE(bound->is_reset_on_save_enabled());
+
+	memdelete(player);
+	memdelete(ap);
+	memdelete(target);
+}
+
+TEST_CASE("[SceneTree][Sequencer] A seek past a clip applies its end pose") {
+	Window *root = SceneTree::get_singleton()->get_root();
+
+	Node2D *target = memnew(Node2D);
+	target->set_name("target");
+	root->add_child(target);
+	Ref<AnimationLibrary> library = _make_x_library(); // x: 0 -> 100 over 1 s.
+	library->add_animation("v", _make_visible_animation()); // true at 0, false at 1.
+	AnimationPlayer *ap = _make_source("ap", library);
+	root->add_child(ap);
+	target->set_visible(false);
+
+	SUBCASE("Animation track") {
+		Ref<Sequence> sequence = _make_sequence(4.0);
+		sequence->add_track(_make_animation_track(NodePath("ap"), "a", 1.0, 1.0));
+		sequence->add_track(_make_animation_track(NodePath("ap"), "v", 1.0, 1.0));
+		SequencePlayer *player = _make_player(sequence);
+		root->add_child(player);
+
+		// Before the first clip, values are left as they are.
+		target->set_position(Vector2(-1.0, 0.0));
+		player->seek(0.5);
+		CHECK(target->get_position().x == doctest::Approx(-1.0));
+		CHECK_FALSE(target->is_visible());
+
+		// "Skip the cutscene": the clip ended before the sequence does.
+		player->seek(4.0);
+		CHECK(target->get_position().x == doctest::Approx(100.0).epsilon(1e-9));
+		CHECK_FALSE(target->is_visible());
+
+		// The same pose whatever was evaluated before.
+		player->seek(1.5);
+		CHECK(target->get_position().x == doctest::Approx(50.0));
+		CHECK(target->is_visible());
+		player->seek(3.0);
+		CHECK(target->get_position().x == doctest::Approx(100.0).epsilon(1e-9));
+		CHECK_FALSE(target->is_visible());
+
+		// play(from) is a seek too.
+		player->seek(1.5);
+		player->play(3.0);
+		CHECK(target->get_position().x == doctest::Approx(100.0).epsilon(1e-9));
+		CHECK_FALSE(target->is_visible());
+		player->stop();
+		memdelete(player);
+	}
+
+	SUBCASE("Through a sub-sequence") {
+		// The child's clips end at child time 1 (parent time 2); the sub-sequence clip that
+		// plays the child runs until parent time 3.
+		Ref<Sequence> child = _make_sequence(4.0);
+		child->add_track(_make_animation_track(NodePath("ap"), "a", 0.0, 1.0));
+		child->add_track(_make_animation_track(NodePath("ap"), "v", 0.0, 1.0));
+		Ref<SequenceSubSequenceTrack> sub_track;
+		sub_track.instantiate();
+		Ref<SequenceSubSequenceClip> sub_clip;
+		sub_clip.instantiate();
+		sub_clip->set_sequence(child);
+		sub_clip->set_start(1.0);
+		sub_clip->set_duration(2.0);
+		sub_track->add_clip(sub_clip);
+		Ref<Sequence> parent = _make_sequence(4.0);
+		parent->add_track(sub_track);
+		SequencePlayer *player = _make_player(parent);
+		root->add_child(player);
+
+		player->seek(1.5);
+		CHECK(target->get_position().x == doctest::Approx(50.0));
+		CHECK(target->is_visible());
+		// In a gap of the child, inside the sub-sequence clip.
+		player->seek(2.5);
+		CHECK(target->get_position().x == doctest::Approx(100.0).epsilon(1e-9));
+		CHECK_FALSE(target->is_visible());
+
+		// After the sub-sequence clip: the child is evaluated at the clip's end.
+		player->seek(1.5);
+		player->seek(4.0);
+		CHECK(target->get_position().x == doctest::Approx(100.0).epsilon(1e-9));
+		CHECK_FALSE(target->is_visible());
+		memdelete(player);
+	}
+
+	memdelete(ap);
+	memdelete(target);
+}
+
+TEST_CASE("[SceneTree][Sequencer] A sub-sequence clip ending mid-frame applies the child's end") {
+	Window *root = SceneTree::get_singleton()->get_root();
+
+	Node2D *target = memnew(Node2D);
+	target->set_name("target");
+	root->add_child(target);
+	Ref<AnimationLibrary> library = _make_x_library();
+	library->add_animation("v", _make_visible_animation());
+	AnimationPlayer *ap = _make_source("ap", library);
+	root->add_child(ap);
+	target->set_visible(false);
+
+	SUBCASE("The child's clips end with the sub-sequence clip") {
+		Ref<Sequence> child = _make_sequence(1.0);
+		child->add_track(_make_animation_track(NodePath("ap"), "a", 0.0, 1.0));
+		child->add_track(_make_animation_track(NodePath("ap"), "v", 0.0, 1.0));
+		Ref<SequenceSubSequenceTrack> sub_track;
+		sub_track.instantiate();
+		Ref<SequenceSubSequenceClip> sub_clip;
+		sub_clip.instantiate();
+		sub_clip->set_sequence(child);
+		sub_clip->set_start(1.0);
+		sub_clip->set_duration(1.0);
+		sub_track->add_clip(sub_clip);
+		Ref<Sequence> parent = _make_sequence(4.0);
+		parent->add_track(sub_track);
+		SequencePlayer *player = _make_player(parent);
+		root->add_child(player);
+
+		player->play(1.5);
+		player->advance(0.4);
+		CHECK(target->get_position().x == doctest::Approx(90.0));
+		CHECK(target->is_visible());
+		player->advance(0.4); // 1.9 -> 2.3: the sub-sequence clip ended in between.
+		CHECK(target->get_position().x == doctest::Approx(100.0).epsilon(1e-9));
+		CHECK_FALSE(target->is_visible()); // The discrete key at the nested animation's end.
+		memdelete(player);
+	}
+
+	SUBCASE("The child's clip ends during the same step") {
+		Ref<Sequence> child = _make_sequence(1.0);
+		child->add_track(_make_animation_track(NodePath("ap"), "a", 0.0, 0.5));
+		Ref<SequenceSubSequenceTrack> sub_track;
+		sub_track.instantiate();
+		Ref<SequenceSubSequenceClip> sub_clip;
+		sub_clip.instantiate();
+		sub_clip->set_sequence(child);
+		sub_clip->set_start(1.0);
+		sub_clip->set_duration(1.0);
+		sub_track->add_clip(sub_clip);
+		Ref<Sequence> parent = _make_sequence(4.0);
+		parent->add_track(sub_track);
+		SequencePlayer *player = _make_player(parent);
+		root->add_child(player);
+
+		player->play(1.3);
+		CHECK(target->get_position().x == doctest::Approx(30.0));
+		player->advance(0.9); // Child 0.3 -> past the end of both clips.
+		CHECK(target->get_position().x == doctest::Approx(50.0).epsilon(1e-9)); // The child clip's end.
+		memdelete(player);
+	}
+
+	memdelete(ap);
+	memdelete(target);
+}
+
+TEST_CASE("[SceneTree][Sequencer] Players sharing a source mixer restore it once, at the last release") {
+	Window *root = SceneTree::get_singleton()->get_root();
+
+	Node2D *target = memnew(Node2D);
+	target->set_name("target");
+	root->add_child(target);
+	AnimationPlayer *ap = _make_source("ap", _make_x_library());
+	root->add_child(ap);
+
+	Ref<Sequence> sequence = _make_sequence(4.0);
+	sequence->add_track(_make_animation_track(NodePath("ap"), "a", 1.0, 1.0));
+	SequencePlayer *first = _make_player(sequence);
+	root->add_child(first);
+	SequencePlayer *second = _make_player(sequence);
+	root->add_child(second);
+
+	SUBCASE("Stopped in start order") {
+		first->play();
+		second->play();
+		CHECK_FALSE(ap->is_active());
+		first->stop();
+		CHECK_FALSE(ap->is_active()); // Still used by the second player.
+		second->stop();
+		CHECK(ap->is_active());
+	}
+
+	SUBCASE("Stopped in reverse order") {
+		first->play();
+		second->play();
+		second->stop();
+		CHECK_FALSE(ap->is_active());
+		first->stop();
+		CHECK(ap->is_active());
+	}
+
+	SUBCASE("Finished in start order") {
+		first->play();
+		second->play();
+		first->advance(10.0);
+		CHECK_FALSE(first->is_playing());
+		CHECK_FALSE(ap->is_active());
+		second->advance(10.0);
+		CHECK(ap->is_active());
+	}
+
+	SUBCASE("The value before the first suspension is restored") {
+		ap->set_active(false);
+		first->play();
+		second->play();
+		first->stop();
+		second->stop();
+		CHECK_FALSE(ap->is_active());
+	}
+
+	memdelete(second);
+	memdelete(first);
+	memdelete(ap);
+	memdelete(target);
+}
+
+TEST_CASE("[SceneTree][Sequencer] Players cutting on one viewport hand the camera back in any order") {
+	Camera2D *cam_prev = _make_camera_2d("cam_prev");
+	Camera2D *cam_a = _make_camera_2d("cam_a");
+	Camera2D *cam_b = _make_camera_2d("cam_b");
+	cam_prev->make_current();
+
+	Ref<SequenceCameraCutTrack> cuts_a;
+	cuts_a.instantiate();
+	cuts_a->add_clip(_make_cut_clip(NodePath("cam_a"), 0.0, 4.0));
+	Ref<Sequence> sequence_a = _make_sequence(4.0);
+	sequence_a->add_track(cuts_a);
+	Ref<SequenceCameraCutTrack> cuts_b;
+	cuts_b.instantiate();
+	cuts_b->add_clip(_make_cut_clip(NodePath("cam_b"), 0.0, 4.0));
+	Ref<Sequence> sequence_b = _make_sequence(4.0);
+	sequence_b->add_track(cuts_b);
+
+	SequencePlayer *first = _make_player(sequence_a);
+	SceneTree::get_singleton()->get_root()->add_child(first);
+	SequencePlayer *second = _make_player(sequence_b);
+	SceneTree::get_singleton()->get_root()->add_child(second);
+
+	first->play(0.0);
+	CHECK(cam_a->is_current());
+	second->play(0.0);
+	CHECK(cam_b->is_current());
+
+	SUBCASE("Stopped in start order") {
+		first->stop();
+		CHECK(cam_b->is_current()); // Not taken from the player still running.
+		second->stop();
+		CHECK(cam_prev->is_current()); // No stale cut camera is left current.
+	}
+
+	SUBCASE("Stopped in reverse order") {
+		second->stop();
+		CHECK(cam_a->is_current()); // Back to the first player's cut.
+		first->stop();
+		CHECK(cam_prev->is_current());
+	}
+
+	memdelete(second);
+	memdelete(first);
+	memdelete(cam_b);
+	memdelete(cam_a);
+	memdelete(cam_prev);
+}
+
+#ifndef _3D_DISABLED
+TEST_CASE("[SceneTree][Sequencer] Players cutting Camera3Ds hand the camera back in any order") {
+	Window *root = SceneTree::get_singleton()->get_root();
+	Camera3D *cameras[3];
+	const char *names[3] = { "previous", "cam_a", "cam_b" };
+	for (int i = 0; i < 3; i++) {
+		cameras[i] = memnew(Camera3D);
+		cameras[i]->set_name(names[i]);
+		root->add_child(cameras[i]);
+	}
+	cameras[0]->make_current();
+
+	SequencePlayer *players[2];
+	for (int i = 0; i < 2; i++) {
+		Ref<SequenceCameraCutTrack> cuts;
+		cuts.instantiate();
+		cuts->add_clip(_make_cut_clip(NodePath(names[i + 1]), 0.0, 4.0));
+		Ref<Sequence> sequence = _make_sequence(4.0);
+		sequence->add_track(cuts);
+		players[i] = _make_player(sequence);
+		root->add_child(players[i]);
+	}
+
+	players[0]->play(0.0);
+	players[1]->play(0.0);
+	CHECK(root->get_camera_3d() == cameras[2]);
+	players[0]->stop();
+	CHECK(root->get_camera_3d() == cameras[2]);
+	players[1]->stop();
+	CHECK(root->get_camera_3d() == cameras[0]);
+
+	for (int i = 0; i < 2; i++) {
+		memdelete(players[i]);
+	}
+	for (int i = 0; i < 3; i++) {
+		memdelete(cameras[i]);
+	}
+}
+#endif // _3D_DISABLED
+
+TEST_CASE("[SceneTree][Sequencer] quit_on_finish keeps the last frame's scene state") {
+	Window *root = SceneTree::get_singleton()->get_root();
+
+	Camera2D *cam_prev = _make_camera_2d("cam_prev");
+	Camera2D *cam_a = _make_camera_2d("cam_a");
+	cam_prev->make_current();
+	Node2D *target = memnew(Node2D);
+	target->set_name("target");
+	root->add_child(target);
+	AnimationPlayer *ap = _make_source("ap", _make_x_library());
+	root->add_child(ap);
+
+	Ref<SequenceCameraCutTrack> cuts;
+	cuts.instantiate();
+	cuts->add_clip(_make_cut_clip(NodePath("cam_a"), 0.0, 2.0));
+	Ref<Sequence> sequence = _make_sequence(2.0);
+	sequence->add_track(cuts);
+	sequence->add_track(_make_animation_track(NodePath("ap"), "a", 0.0, 1.0));
+	SequencePlayer *player = _make_player(sequence);
+	player->set_quit_on_finish(true);
+	root->add_child(player);
+	SIGNAL_WATCH(player, "finished");
+
+	// Finishing asks the tree to quit (the test tree only records the request). Movie Maker
+	// renders and writes one more frame after that: it must still show the cut.
+	player->play(0.0);
+	player->advance(5.0);
+	CHECK_FALSE(player->is_playing());
+	SIGNAL_CHECK("finished", { {} });
+	CHECK(cam_a->is_current());
+	CHECK_FALSE(ap->is_active());
+
+	// Leaving the tree during the teardown restores.
+	root->remove_child(player);
+	CHECK(cam_prev->is_current());
+	CHECK(ap->is_active());
+
+	SIGNAL_UNWATCH(player, "finished");
+	memdelete(player);
+	memdelete(ap);
+	memdelete(target);
+	memdelete(cam_a);
+	memdelete(cam_prev);
+}
+
+TEST_CASE("[SceneTree][Sequencer] A source mixer removed from the tree is not driven") {
+	Window *root = SceneTree::get_singleton()->get_root();
+
+	Node2D *target = memnew(Node2D);
+	target->set_name("target");
+	root->add_child(target);
+	AnimationPlayer *ap = _make_source("ap", _make_x_library());
+	root->add_child(ap);
+
+	Ref<Sequence> sequence = _make_sequence(4.0);
+	sequence->add_track(_make_animation_track(NodePath("ap"), "a", 1.0, 1.0));
+	SequencePlayer *player = _make_player(sequence);
+	root->add_child(player);
+
+	player->seek(1.5);
+	CHECK(target->get_position().x == doctest::Approx(50.0));
+
+	root->remove_child(ap);
+	ERR_PRINT_OFF; // The path no longer resolves.
+	player->seek(1.25);
+	player->seek(1.75);
+	ERR_PRINT_ON;
+	CHECK(target->get_position().x == doctest::Approx(50.0));
 
 	memdelete(player);
 	memdelete(ap);
