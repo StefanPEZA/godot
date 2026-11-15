@@ -34,9 +34,21 @@
 #include "motion_matching_database.h"
 #include "motion_matching_playback.h"
 
+#ifdef TOOLS_ENABLED
+#include "editor/motion_matching_editor_plugin.h"
+#endif
+
 #include "core/object/class_db.h"
 
 void initialize_motion_matching_module(ModuleInitializationLevel p_level) {
+#ifdef TOOLS_ENABLED
+	if (p_level == MODULE_INITIALIZATION_LEVEL_EDITOR) {
+		GDREGISTER_INTERNAL_CLASS(EditorInspectorPluginMotionMatchingDatabase);
+		GDREGISTER_INTERNAL_CLASS(MotionMatchingEditorPlugin);
+		EditorPlugins::add_by_type<MotionMatchingEditorPlugin>();
+		return;
+	}
+#endif
 	if (p_level != MODULE_INITIALIZATION_LEVEL_SCENE) {
 		return;
 	}

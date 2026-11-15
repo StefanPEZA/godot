@@ -1,0 +1,152 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="MotionMatchingDatabase" inherits="Resource" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		The clips and baked features an [AnimationNodeMotionMatching] searches.
+	</brief_description>
+	<description>
+		Lists the clips an [AnimationNodeMotionMatching] chooses from and holds their baked [i]features[/i]: for every frame sampled at [member sample_rate], the position and velocity of each of the [member feature_bones] and, for each of the [member trajectory_times], where the character will be and which way it will face. The search compares these features with the pose playing now and the desired movement.
+		[b]The character frame.[/b] Every feature is relative to the root bone at that frame: the bone named by the mixer's [member AnimationMixer.root_motion_track], the same transform the mixer removes from the pose when it extracts root motion. The front is the root's +Z axis. Trajectory features use only X and Z.
+		[b]The feature table.[/b] A frame has [method get_feature_count] features, bone columns first: feature bone [code]i[/code] has its position at columns [code]6 * i[/code] to [code]6 * i + 2[/code] and its velocity at [code]6 * i + 3[/code] to [code]6 * i + 5[/code]; trajectory time [code]j[/code] has its ground position (X, Z) at [code]B + 4 * j[/code] and its facing (X, Z) at [code]B + 4 * j + 2[/code], where [code]B[/code] is [method get_bone_column_count]. With two feet, the hips and three trajectory times that is 30 features. The table is stored normalized: each column has its mean subtracted and is multiplied by its weight divided by the standard deviation of its group (one feature kind of one bone or one trajectory time), so the weights balance the feature kinds whatever their units.
+		[b]Looping.[/b] A clip loops when its [member Animation.loop_mode] is [constant Animation.LOOP_LINEAR]; any other mode counts as not looping. In a looping clip every frame may be chosen and future positions wrap around the end. In a clip that does not loop, the frames in the last [code]max(trajectory_times)[/code] seconds are never chosen, because they have no real future.
+		[b]Baking.[/b] Baking is always explicit: the [b]Bake[/b] button at the top of the inspector bakes against the [AnimationTree] open in the AnimationTree editor, and [method bake] bakes from a script. The baked data is saved with the resource. Editing a setting, the mixer's root motion track, or a clip's name, length or loop mode makes the bake stop matching the tree (see [method matches]) until it is baked again; the [AnimationNodeMotionMatching] then reports an error and plays nothing. Key values are not checked: after editing the keys of a clip, bake again.
+		The inspector also shows the state of the bake: "Not baked", or the number of clips, frames and features per frame and the size of the table, with a warning when the bake does not match the [AnimationTree] open in the AnimationTree editor.
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="bake">
+			<return type="int" enum="Error" />
+			<param index="0" name="mixer" type="AnimationMixer" />
+			<description>
+				Samples the clips listed in [member animations] from [param mixer] on its [Skeleton3D] and replaces the baked data with the result. Returns [constant OK] on success. On failure returns [constant FAILED], keeps the previous baked data and lists the problems in [method get_bake_errors]. A bake fails when the mixer has no [member AnimationMixer.root_motion_track], the track does not point at a bone of a [Skeleton3D], the mixer does not have one of the [member animations], the skeleton does not have one of the [member feature_bones], [member animations], [member feature_bones] or [member trajectory_times] is empty, a trajectory time or the [member sample_rate] is not positive, a clip is shorter than two samples, the table would be too large, or no frame of the whole database can be chosen.
+				Emits [signal Resource.changed] when the baked data is replaced. Do not call it while [param mixer] is processing, for example from a thread processing the tree.
+			</description>
+		</method>
+		<method name="clear_baked">
+			<return type="void" />
+			<description>
+				Removes the baked data. [method is_baked] then returns [code]false[/code]. Increments the bake version and emits [signal Resource.changed].
+			</description>
+		</method>
+		<method name="get_bake_errors" qualifiers="const">
+			<return type="PackedStringArray" />
+			<description>
+				Returns the problems found by the last [method bake] call, one per element. Empty after a successful bake.
+			</description>
+		</method>
+		<method name="get_bake_version" qualifiers="const">
+			<return type="int" />
+			<description>
+				Returns a number that changes every time the baked data is replaced or cleared, including when the resource is loaded. [AnimationNodeMotionMatching] uses it to restart its playback after a new bake.
+			</description>
+		</method>
+		<method name="get_bone_column_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				Returns the number of bone feature columns for the current settings: [code]6[/code] per entry of [member feature_bones] (a position and a velocity).
+			</description>
+		</method>
+		<method name="get_clip_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				Returns the number of baked clips. [code]0[/code] when not baked.
+			</description>
+		</method>
+		<method name="get_feature_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				Returns the number of features per frame for the current settings: [method get_bone_column_count] plus [code]4[/code] per entry of [member trajectory_times]. If the settings were edited after the last bake, this differs from the number of baked features, which is the size of the arrays returned by [method get_frame_features].
+			</description>
+		</method>
+		<method name="get_fingerprint" qualifiers="const">
+			<return type="int" />
+			<description>
+				Returns the fingerprint of the last bake: a hash of the settings, the mixer's root motion track and each clip's name, length and loop mode at the time of the bake. [code]0[/code] when not baked. [method matches] compares it with the fingerprint computed for a mixer now.
+			</description>
+		</method>
+		<method name="get_frame_at" qualifiers="const">
+			<return type="int" />
+			<param index="0" name="clip" type="int" />
+			<param index="1" name="time" type="float" />
+			<description>
+				Returns the baked frame of the clip at index [param clip] nearest to [param time], in seconds from the start of the clip. The time wraps in a looping clip and is clamped to the clip in others. Returns [code]-1[/code] and prints an error when [param clip] is out of range.
+			</description>
+		</method>
+		<method name="get_frame_clip" qualifiers="const">
+			<return type="int" />
+			<param index="0" name="frame" type="int" />
+			<description>
+				Returns the index of the clip the baked frame [param frame] belongs to, or [code]-1[/code] when [param frame] is out of range. Clips are stored one after the other, in the order of [member animations].
+			</description>
+		</method>
+		<method name="get_frame_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				Returns the number of baked frames of all clips. [code]0[/code] when not baked.
+			</description>
+		</method>
+		<method name="get_frame_features" qualifiers="const">
+			<return type="PackedFloat32Array" />
+			<param index="0" name="frame" type="int" />
+			<description>
+				Returns the features of the baked frame [param frame], not normalized (in skeleton units, units per second and unit facing vectors), in the column layout described above. A column whose weight is [code]0.0[/code] carries no information and returns its mean. Returns an empty array when [param frame] is out of range.
+			</description>
+		</method>
+		<method name="get_frame_root_velocity" qualifiers="const">
+			<return type="Vector2" />
+			<param index="0" name="frame" type="int" />
+			<description>
+				Returns the ground velocity (X, Z) of the root bone at the baked frame [param frame], in the character frame, in skeleton units per second. The node predicts the trajectory from it. Returns [code]Vector2(0, 0)[/code] when [param frame] is out of range.
+			</description>
+		</method>
+		<method name="get_frame_time" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="frame" type="int" />
+			<description>
+				Returns the time of the baked frame [param frame] in its clip, in seconds from the start of the clip. Returns [code]0.0[/code] when [param frame] is out of range.
+			</description>
+		</method>
+		<method name="is_baked" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Returns [code]true[/code] when the database holds baked data. It may still not match a given tree; see [method matches].
+			</description>
+		</method>
+		<method name="matches" qualifiers="const">
+			<return type="bool" />
+			<param index="0" name="mixer" type="AnimationMixer" />
+			<description>
+				Returns [code]true[/code] when the database is baked and the fingerprint of the bake equals the one computed now for [param mixer], that is, when neither the settings nor the mixer's root motion track nor any clip's name, length or loop mode changed since the bake. Key values are not compared.
+			</description>
+		</method>
+	</methods>
+	<members>
+		<member name="_baked" type="Dictionary" setter="_set_baked_storage" getter="_get_baked_storage" default="{}">
+			The baked data as it is saved with the resource: the normalized feature table, the normalization, the clips, the root velocities and the fingerprint. It is not shown in the inspector and is not meant to be edited; use [method bake] or [method clear_baked] instead. Data whose sizes are inconsistent is rejected with an error.
+		</member>
+		<member name="animations" type="StringName[]" setter="set_animations" getter="get_animations" default="[]">
+			The names of the clips to choose from, as the [AnimationMixer] knows them: [code]"library/name"[/code], or just [code]"name"[/code] for the default library. The order of the list is the order of the baked clips. The movement of each clip is read from its track for the [member AnimationMixer.root_motion_track].
+		</member>
+		<member name="bone_position_weight" type="float" setter="set_bone_position_weight" getter="get_bone_position_weight" default="0.5">
+			The weight of the feature bones' positions in the search. Raising it favors frames whose pose is close to the one playing now. [code]0.0[/code] ignores bone positions.
+		</member>
+		<member name="bone_velocity_weight" type="float" setter="set_bone_velocity_weight" getter="get_bone_velocity_weight" default="0.5">
+			The weight of the feature bones' velocities in the search. Raising it favors frames that continue the movement of the pose playing now, for example the same phase of a step. [code]0.0[/code] ignores bone velocities.
+		</member>
+		<member name="feature_bones" type="PackedStringArray" setter="set_feature_bones" getter="get_feature_bones" default="PackedStringArray()">
+			The names of the [Skeleton3D] bones whose position and velocity describe the pose, typically both feet and the hips.
+		</member>
+		<member name="sample_rate" type="float" setter="set_sample_rate" getter="get_sample_rate" default="30.0">
+			The number of frames per second sampled from each clip when baking. Higher rates let the search pick times more finely, at the cost of a larger table and a longer search.
+		</member>
+		<member name="trajectory_facing_weight" type="float" setter="set_trajectory_facing_weight" getter="get_trajectory_facing_weight" default="1.5">
+			The weight of the future facing directions in the search. Raising it favors frames that turn the character as desired. [code]0.0[/code] ignores the facing.
+		</member>
+		<member name="trajectory_position_weight" type="float" setter="set_trajectory_position_weight" getter="get_trajectory_position_weight" default="1.0">
+			The weight of the future positions in the search. Raising it favors frames that move the character along the desired path, at the cost of a less continuous pose. [code]0.0[/code] ignores the future positions.
+		</member>
+		<member name="trajectory_times" type="PackedFloat32Array" setter="set_trajectory_times" getter="get_trajectory_times" default="PackedFloat32Array(0.33, 0.67, 1)">
+			The future times, in seconds, at which the character's position and facing are compared. Every time must be positive. The largest one also sets how much of the end of a clip that does not loop is never chosen.
+		</member>
+	</members>
+</class>

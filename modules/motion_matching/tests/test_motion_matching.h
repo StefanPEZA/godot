@@ -39,6 +39,7 @@
 #include "core/io/resource_loader.h"
 #include "core/io/resource_saver.h"
 #include "core/math/random_pcg.h"
+#include "core/os/os.h"
 #include "scene/3d/node_3d.h"
 #include "scene/3d/skeleton_3d.h"
 #include "scene/animation/animation_tree.h"
@@ -265,6 +266,76 @@ TEST_CASE("[MotionMatching] Search matches a brute force scan") {
 		float cost = -1.0f;
 		CHECK(db->find_best(query.ptr(), first_column, &cost) == best_frame);
 		CHECK(cost == doctest::Approx(best_cost));
+	}
+}
+
+TEST_CASE("[MotionMatching] Search time") {
+	// Ten minutes at 30 Hz with two feet and the hips and three trajectory times.
+	const int frames = 18000;
+	const int columns = 30;
+	const int searches = 1000;
+
+	RandomPCG rng(4321, 8765);
+	MotionMatchingDatabase::BakedData data;
+	for (int c = 0; c < columns; c++) {
+		data.offset.push_back(0.0f);
+		data.scale.push_back(1.0f);
+	}
+	data.features.resize(frames * columns);
+	for (int i = 0; i < frames * columns; i++) {
+		data.features[i] = rng.randf() * 4.0f - 2.0f;
+	}
+	MotionMatchingDatabase::Clip clip;
+	clip.first_frame = 0;
+	clip.frame_count = frames;
+	clip.searchable_count = frames;
+	clip.length = frames / 30.0;
+	clip.loop = true;
+	data.clips.push_back(clip);
+
+	Ref<MotionMatchingDatabase> db;
+	db.instantiate();
+	PackedStringArray bones;
+	bones.push_back("LeftFoot");
+	bones.push_back("RightFoot");
+	bones.push_back("Hips");
+	db->set_feature_bones(bones);
+	REQUIRE(db->get_feature_count() == columns);
+	REQUIRE(db->set_baked(data));
+
+	LocalVector<float> queries;
+	queries.resize(searches * columns);
+	for (int i = 0; i < searches * columns; i++) {
+		queries[i] = rng.randf() * 4.0f - 2.0f;
+	}
+
+	LocalVector<int> results;
+	results.resize(searches);
+	const uint64_t start = OS::get_singleton()->get_ticks_usec();
+	for (int q = 0; q < searches; q++) {
+		results[q] = db->find_best(queries.ptr() + q * columns, 0);
+	}
+	const uint64_t elapsed = OS::get_singleton()->get_ticks_usec() - start;
+	const String report = vformat("Mean time per search over %d frames x %d features: %.1f us (%d searches).",
+			frames, columns, elapsed / (double)searches, searches);
+	MESSAGE(doctest::String(report.utf8().get_data()));
+
+	for (int q = 0; q < 10; q++) {
+		const float *query = queries.ptr() + q * columns;
+		int best_frame = -1;
+		float best_cost = 0.0f;
+		for (int frame = 0; frame < frames; frame++) {
+			float sum = 0.0f;
+			for (int c = 0; c < columns; c++) {
+				const float d = data.features[frame * columns + c] - query[c];
+				sum += d * d;
+			}
+			if (best_frame == -1 || sum < best_cost) {
+				best_frame = frame;
+				best_cost = sum;
+			}
+		}
+		CHECK(results[q] == best_frame);
 	}
 }
 
