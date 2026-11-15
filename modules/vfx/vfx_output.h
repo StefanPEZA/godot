@@ -81,9 +81,13 @@ class VFXOutputBillboard : public VFXOutput {
 	Ref<StandardMaterial3D> material;
 
 	void _update_material();
+	// A sheet of more than one frame. The flipbook settings are shown only for one.
+	bool _is_flipbook() const;
+	void _frames_changed(bool p_was_flipbook);
 
 protected:
 	static void _bind_methods();
+	void _validate_property(PropertyInfo &p_property) const;
 
 public:
 	void set_texture(const Ref<Texture2D> &p_texture);

@@ -35,7 +35,7 @@
 			<param index="1" name="count" type="int" />
 			<description>
 				Adds a burst of [param count] particles at [param time] seconds after [member start_delay], and returns its index in the sorted burst list. Among bursts of the same time the new one goes last. A [param time] below [code]0.0[/code] is clamped to [code]0.0[/code] and a [param count] below [code]1[/code] to [code]1[/code].
-				Bursts are fired when the effect's time passes them. The first range checked after [method VFXInstance3D.play] or [method VFXInstance3D.restart], and after a loop wrap, includes time [code]0.0[/code], so a burst at [code]0.0[/code] fires at once. A burst after the end of the emitter's window never fires. A step of time longer than a whole cycle of a looping effect fires each burst once. Only [member capacity] particles are created per frame.
+				Bursts are fired when the effect's time passes them. The first range checked after [method VFXInstance3D.play] or [method VFXInstance3D.restart], and after a loop wrap, includes time [code]0.0[/code], so a burst at [code]0.0[/code] fires at once. A burst after the end of the emitter's window never fires. A step of time longer than a whole cycle of a looping effect fires each burst once. At most [member capacity] particles are injected per call of [method VFXInstance3D.advance] (once per frame).
 			</description>
 		</method>
 		<method name="get_burst_amount" qualifiers="const">
@@ -93,7 +93,7 @@
 			The bursts of a [constant SPAWN_BURST] emitter, as an array of dictionaries with the keys [code]"time"[/code] (seconds after [member start_delay]) and [code]"count"[/code]. The array keeps the order it is given in, which is the order of the Inspector's Bursts list; the bursts fire in time order whatever the order of the list, and the index of [method get_burst_time], [method get_burst_amount] and [method remove_burst] counts them in time order (bursts at the same time in list order). A list built only with [method add_burst] stays sorted. This is the saved form of the burst list and is not shown in the Inspector itself; the Inspector shows the Bursts list instead (see [member burst_count]). A time below [code]0.0[/code] is clamped to [code]0.0[/code] and a count below [code]1[/code] to [code]1[/code].
 		</member>
 		<member name="capacity" type="int" setter="set_capacity" getter="get_capacity" default="256">
-			The number of particles of the emitter's buffer: the most particles the emitter can have alive at once. The smallest value is [code]1[/code]; smaller values are clamped to it. When a burst or an event asks for more particles than the buffer has room for, only [member capacity] of them are created per frame. See also the rate rule in the class description.
+			The number of particles of the emitter's buffer: the most particles the emitter can have alive at once. The smallest value is [code]1[/code]; smaller values are clamped to it. Bursts inject at most [member capacity] particles per call of [method VFXInstance3D.advance], which the instance makes once per frame; the rest of a larger burst is dropped. Events are capped by the renderer: per frame of the source emitter, a target takes at most its [member capacity] event particles, and only as many as it has particles that are not alive; the others are dropped. See also the rate rule in the class description.
 		</member>
 		<member name="duration" type="float" setter="set_duration" getter="get_duration" default="0.0">
 			The length of the emitter's window on the timeline, in seconds: the emitter is active from [member start_delay] until [member start_delay] plus the duration. [code]0.0[/code] means the emitter is active until the end of the system's [member VFXSystem.duration], or for ever if that is [code]0.0[/code] too. The window never goes past the system's duration if the system has one. Negative values are clamped to [code]0.0[/code].
@@ -103,23 +103,23 @@
 			The name shown for the emitter in the editor and in warnings. It has no other effect and need not be unique.
 		</member>
 		<member name="enabled" type="bool" setter="set_enabled" getter="is_enabled" default="true">
-			If [code]false[/code], a [constant SPAWN_RATE] emitter does not emit and a [constant SPAWN_BURST] emitter fires no bursts. The emitter is still compiled. A [constant SPAWN_EVENT] emitter is not switched off by this flag: it spawns whenever its source emitter fires events, which a disabled source never does.
+			If [code]false[/code], the emitter spawns no new particles: a [constant SPAWN_RATE] emitter does not emit and a [constant SPAWN_BURST] emitter fires no bursts. Its event link, and a link that targets it, are not made while it is disabled, so its particles that are still alive live out their lifetime without firing events, and a disabled [constant SPAWN_EVENT] emitter is never spawned in. The emitter is still compiled and validated.
 		</member>
 		<member name="event_count" type="int" setter="set_event_count" getter="get_event_count" default="1">
-			The number of particles an event spawns in the target emitter, per event. The smallest value is [code]1[/code].
+			The number of particles an event spawns in the target emitter, per event. The smallest value is [code]1[/code]. Up to [code]4[/code] the generated shader calls the engine once per particle; above that it uses a loop, so a large count does not make the shader larger. The target cannot hold more than its [member capacity] particles.
 		</member>
 		<member name="event_interval" type="float" setter="set_event_interval" getter="get_event_interval" default="0.1">
-			For [constant EVENT_INTERVAL]: the time between events, in seconds, measured on the age of each particle. An event fires every time the particle's age passes a multiple of the interval, so a particle with a lifetime of [code]1.0[/code] and an interval of [code]0.25[/code] triggers about four events. The smallest value is [code]0.01[/code].
+			For [constant EVENT_INTERVAL]: the time between events, in seconds, measured on the age of each particle. An event fires every time the particle's age passes a multiple of the interval, so a particle with a lifetime of [code]1.0[/code] and an interval of [code]0.25[/code] triggers about three events, at [code]0.25[/code], [code]0.5[/code] and [code]0.75[/code] seconds. No event fires when the particle is born, nor on the frame it dies or a block kills it. The smallest value is [code]0.01[/code].
 		</member>
 		<member name="event_target" type="int" setter="set_event_target" getter="get_event_target" default="-1">
-			The index in [member VFXSystem.emitters] of the emitter in which this emitter's events spawn particles, or [code]-1[/code] for none. The target must be another emitter of the system with [constant SPAWN_EVENT] as its spawn mode, and must not be the target of any other emitter. Otherwise the emitter is invalid (see [method VFXSystem.validate_emitter]) and, when played, no link is made. The [VFXSystem] keeps this index pointing at the same emitter when emitters are added, removed or moved.
+			The index in [member VFXSystem.emitters] of the emitter in which this emitter's events spawn particles, or [code]-1[/code] for none. The target must be another emitter of the system with [constant SPAWN_EVENT] as its spawn mode and must not be the target of any other emitter, and the links must not form a cycle (an emitter that, through its targets, spawns in itself). Otherwise the emitters are invalid (see [method VFXSystem.validate_emitter]) and, when played, no link is made. No link is made either while this emitter or its target is disabled (see [member enabled]). The [VFXSystem] keeps this index pointing at the same emitter when emitters are added, removed or moved.
 			An emitter has one target at most; to spawn particles in two emitters, spawn into one of them and chain the other behind it.
 		</member>
 		<member name="event_trigger" type="int" setter="set_event_trigger" getter="get_event_trigger" enum="VFXEmitter.EventTrigger" default="0">
 			What triggers this emitter's event, if [member event_target] is set. With [constant EVENT_ON_COLLISION] the event fires once per contact, when it begins.
 		</member>
 		<member name="init_blocks" type="VFXBlock[]" setter="set_init_blocks" getter="get_init_blocks" default="[]">
-			The blocks that run once for each particle when it spawns, in order. Each must support the Initialize stage ([constant VFXBlock.STAGE_INIT]); one that does not, a [code]null[/code] entry or a block that is already in the emitter is skipped with an error.
+			The blocks that run once for each particle when it spawns, in order. Each must support the Initialize stage ([constant VFXBlock.STAGE_INIT]); one that does not, or a block that is already in the emitter, is skipped with an error. A [code]null[/code] entry (such as the empty element the Inspector adds) is skipped.
 		</member>
 		<member name="lifetime" type="float" setter="set_lifetime" getter="get_lifetime" default="1.0">
 			How long a particle lives, in seconds. The smallest value is [code]0.01[/code]. A [VFXBlockLifetime] block can make particles live shorter than this, never longer: the engine recycles a particle when this time is over. The value is also the base of the time the effect shows particles after emission ends, see [method VFXSystem.get_tail_time].
@@ -140,7 +140,7 @@
 			The time on the effect's timeline at which the emitter becomes active, in seconds. Burst times are counted from this moment. Negative values are clamped to [code]0.0[/code].
 		</member>
 		<member name="update_blocks" type="VFXBlock[]" setter="set_update_blocks" getter="get_update_blocks" default="[]">
-			The blocks that run for each particle every frame, in order. Each must support the Update stage ([constant VFXBlock.STAGE_UPDATE]); one that does not, a [code]null[/code] entry or a block that is already in the emitter is skipped with an error.
+			The blocks that run for each particle every frame, in order. Each must support the Update stage ([constant VFXBlock.STAGE_UPDATE]); one that does not, or a block that is already in the emitter, is skipped with an error. A [code]null[/code] entry (such as the empty element the Inspector adds) is skipped.
 		</member>
 	</members>
 	<constants>
@@ -151,10 +151,10 @@
 			The emitter spawns the particles of its [member bursts] at their times. The emitter never uses continuous emission; the renderer would stop it as soon as particles are injected.
 		</constant>
 		<constant name="SPAWN_EVENT" value="2" enum="SpawnMode">
-			The emitter spawns particles only when an event of the emitter that targets it fires. It needs exactly one such emitter, otherwise it is invalid ([code]Event spawn mode needs an emitter that targets this one.[/code]). The link is made only when it is valid: the target is another emitter, uses this mode and is targeted by one emitter only.
+			The emitter spawns particles only when an event of the emitter that targets it fires. It needs exactly one such emitter other than itself, otherwise it is invalid ([code]Event spawn mode needs an emitter that targets this one.[/code]). The link is made only when it is valid (the target is another emitter, uses this mode, is targeted by one emitter only and is not part of a cycle of event links) and both emitters are enabled.
 		</constant>
 		<constant name="EVENT_ON_DEATH" value="0" enum="EventTrigger">
-			The event fires when a particle dies, on the last frame of its life, before it is removed. A particle that is killed by [member VFXBlockAttract.kill_radius] did not die naturally and fires no on-death event.
+			The event fires when a particle dies of age, on the last frame of its life, before it is removed. A particle that a block kills did not die naturally and fires no on-death event, even on the last frame of its life: one within [member VFXBlockAttract.kill_radius] of the target, one that [constant VFXBlockCollide.RESPONSE_KILL] removes and one that a [VFXBlockCustomCode] block deactivates ([code]ACTIVE = false;[/code]).
 		</constant>
 		<constant name="EVENT_ON_COLLISION" value="1" enum="EventTrigger">
 			The event fires when a particle starts touching a [GPUParticlesCollision3D] node: on the first frame of the contact, not again on the following frames while the particle stays in contact (a particle that slides or rests on a collider touches it every frame). It fires again when the particle has left the collider and hits one once more. This includes a particle that a [VFXBlockCollide] block with the [constant VFXBlockCollide.RESPONSE_KILL] response kills on contact. To remember the contact, the emitter uses one of its 24 floats of custom attributes (see the engine limits in the class description).

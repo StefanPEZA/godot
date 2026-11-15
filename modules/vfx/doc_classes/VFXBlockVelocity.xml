@@ -4,7 +4,7 @@
 		An Initialize block that gives a particle a random speed along a direction.
 	</brief_description>
 	<description>
-		Sets (not adds to) the velocity of the particle to a random speed along a direction, see [enum Mode]. The speed is a random number between [member speed_min] and [member speed_max], in metres per second. The direction is in emitter space.
+		Sets (not adds to) the velocity of the particle to a random speed along a direction, see [enum Mode]. The speed is a random number between [member speed_min] and [member speed_max], in metres per second. The direction is in emitter space, and is carried to the particle with the emission transform like a position: with [member VFXEmitter.local_coords] [code]false[/code], a scaled [VFXInstance3D] scales the velocity too. The Inspector shows [member direction] and [member spread_degrees] only for the modes that use them.
 	</description>
 	<tutorials>
 	</tutorials>
@@ -33,7 +33,7 @@
 			The direction is a uniformly random direction within [member spread_degrees] of [member direction].
 		</constant>
 		<constant name="MODE_RADIAL" value="2" enum="Mode">
-			The direction points away from the emission origin, from the origin through the particle's position, which is useful after a [VFXBlockPositionShape]. If the particle is exactly on the origin the direction is random. [member direction] and [member spread_degrees] are not used.
+			The direction points away from the emission origin, from the origin through the particle's position. The position is the one the blocks before this one have made, so the order of the blocks matters: put a [VFXBlockPositionShape] before this block, or every particle is on the origin and gets a random direction. If the particle is exactly on the origin the direction is random. Like the other modes, the velocity follows the scale of the emission transform. With an [constant VFXEmitter.SPAWN_EVENT] emitter the origin is the emitter's, not the source particle's. [member direction] and [member spread_degrees] are not used.
 		</constant>
 	</constants>
 </class>

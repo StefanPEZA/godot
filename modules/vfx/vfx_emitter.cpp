@@ -375,7 +375,10 @@ void VFXEmitter::_set_blocks(VFXBlock::Stage p_stage, const TypedArray<VFXBlock>
 
 	for (int i = 0; i < p_blocks.size(); i++) {
 		Ref<VFXBlock> block = p_blocks[i];
-		ERR_CONTINUE_MSG(block.is_null(), "A block cannot be null.");
+		if (block.is_null()) {
+			// The empty entry the Inspector's "Add Element" makes: dropped, without an error.
+			continue;
+		}
 		ERR_CONTINUE_MSG(!(block->get_supported_stages() & p_stage), vformat("The block \"%s\" does not support this stage.", block->get_block_name()));
 		ERR_CONTINUE_MSG(_has_block(block), "The block is already in this emitter.");
 		blocks.push_back(block);

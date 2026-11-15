@@ -31,7 +31,9 @@
 #pragma once
 
 #include "core/string/ustring.h"
+#include "scene/resources/gradient_texture.h"
 
+class VFXBlock;
 class VFXCodeBuilder;
 
 // Small helpers shared by the built-in blocks and the compiler. Internal: not registered with
@@ -57,8 +59,24 @@ String point_to_emission_space(const String &p_point);
 
 String random_between(const String &p_min, const String &p_max, const String &p_random);
 
+// A direction uniform on the unit sphere, from two numbers in [0, 1): one gives the height (z
+// uniform in [-1, 1]), the other the angle around the vertical axis. A number that is not given
+// is drawn here, right before its use. Declares the locals it needs and returns the direction
+// as an expression.
+String unit_vector(VFXCodeBuilder &p_builder, const String &p_u_height = String(), const String &p_u_angle = String());
+
 // Samples a gradient sampler at the coordinate (an expression) into a new local vec4 and
-// converts the colour from sRGB to linear, like a constant colour is. Returns the local.
+// converts the colour from sRGB to linear, like a constant colour is. Returns the local. The
+// module's gradient textures keep HDR colours (make_gradient_texture()).
 String sample_gradient(VFXCodeBuilder &p_builder, const String &p_sampler, const String &p_coordinate);
+
+// A new GradientTexture1D for the module's gradients: it keeps colours above 1 (HDR), which an
+// 8-bit texture would clamp.
+Ref<GradientTexture1D> make_gradient_texture();
+
+// For _validate_property(): keeps a property that the block's current shape or mode does not
+// read out of the Inspector, unless it is bound (its binding is shown with it and can be removed
+// there). The property stays saved. Never pass `false` for a property the generated code reads.
+void hide_unless_bound(const VFXBlock *p_block, PropertyInfo &p_property, bool p_used);
 
 } // namespace VFXBlockUtils

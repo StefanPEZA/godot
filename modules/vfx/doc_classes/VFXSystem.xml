@@ -6,7 +6,7 @@
 	<description>
 		A [VFXSystem] is a particle effect made of several [VFXEmitter]s, a list of named parameters and the settings of the effect's timeline. It is a [Resource] and is saved as one file. A [VFXInstance3D] node plays it; the system itself holds no playback state, so any number of instances can play the same system at the same time.
 		Every emitter is compiled to an ordinary particle shader ([code]shader_type particles;[/code]). The compiler is a pure function of the emitter, the parameter list and the emitter indices: the same input gives the same source. One [Shader] per emitter is cached by the system and shared by every instance, so the cost of compiling is paid once per system, not once per instance.
-		Compilation is deferred and coalesced. Any change to the system, to an emitter, to a block or to an output marks the cached shaders out of date and queues one recompile, which runs at the end of the frame; any number of edits in a frame cause one recompile. The recompile compiles every emitter that is out of date or has never been compiled, whether or not its shader has been asked for, so a system that is loaded (or built by a script) has its shaders at the end of that frame, before an instance first plays it. [method get_emitter_shader], [method get_emitter_errors] and [method recompile_now] compile at once instead. When a recompile changes a shader, or gives an emitter its first one, [signal shaders_changed] is emitted. An emitter that fails validation or compilation keeps its last good shader and reports the errors through [method get_emitter_errors]; it never gets a broken shader. Constant textures (the textures of gradients and curves held by blocks) are put on the cached [Shader] as default texture parameters, so every instance shares them.
+		Compilation is deferred and coalesced. A change marks cached shaders out of date and queues one recompile, which runs at the end of the frame; any number of edits in a frame cause one recompile. A change inside one emitter (its settings, its blocks or its output) marks only that emitter's shader out of date, unless it changes the emitter's [member VFXEmitter.event_target] or [member VFXEmitter.spawn_mode], which the validation of the other emitters depends on; a change of the system itself (its emitter list, parameters or timeline) marks them all. The recompile compiles every emitter that is out of date or has never been compiled, whether or not its shader has been asked for, so a system that is loaded (or built by a script) has its shaders at the end of that frame, before an instance first plays it. [method get_emitter_shader], [method get_emitter_errors] and [method recompile_now] compile at once instead. When a compile changes a shader that instances may already use, or gives an emitter its first one, [signal shaders_changed] is emitted. The cache can be used from several threads, for example by scenes instantiated on worker threads. A compile updates the cached [Shader] while the system holds its cache lock, so the [Shader]'s [signal Resource.changed] is emitted under that lock: a script connected to it may read the system (call its getters), but must not edit it (add or remove emitters, change parameters and so on) nor wait for another thread that uses the system. [signal shaders_changed] and [signal Resource.changed] of the system are emitted after the lock is released. An emitter that fails validation or compilation keeps its last good shader and reports the errors through [method get_emitter_errors]; it never gets a broken shader. Constant textures (the textures of gradients and curves held by blocks) are put on the cached [Shader] as default texture parameters, so every instance shares them.
 		[b]Parameters.[/b] A parameter has a name, a type ([enum ParameterType]) and a default value. A property of a block is bound to a parameter with [method VFXBlock.bind_property]; the generated shader then reads it from a uniform named [code]p_[/code] followed by the parameter name, instead of from a constant. The code of a [VFXBlockCustomCode] block reads a parameter by that uniform name: every parameter whose [code]p_&lt;name&gt;[/code] appears in the code of an enabled Custom Code block as a whole identifier is declared, as for a binding. A parameter name must be an identifier: letters, digits and underscores, not starting with a digit. Every [VFXInstance3D] lists every parameter of its system as the property [code]parameters/&lt;name&gt;[/code] and can override its value; changing a value writes the shader uniform and recompiles nothing.
 		[b]Event targets.[/b] Emitters refer to each other by index (see [member VFXEmitter.event_target]). The system keeps those indices pointing at the same emitters when emitters are added, removed or moved.
 		[b]Engine limits.[/b] The effect is played by the engine's particle renderer, which sets these limits:
@@ -34,7 +34,7 @@
 			<param index="2" name="default" type="Variant" />
 			<param index="3" name="position" type="int" default="-1" />
 			<description>
-				Adds a parameter called [param name] of the given [param type] with [param default] as its default value, at [param position] in the parameter list (the order the Inspector of an instance shows them in). A [param position] of [code]-1[/code] appends it. Returns [constant OK] on success, [constant ERR_ALREADY_EXISTS] if the name is taken, and [constant ERR_INVALID_PARAMETER] if the name is not an identifier, the type is unknown or the position is not [code]-1[/code] or in the range [code][lb]0, get_parameter_count()[rb][/code].
+				Adds a parameter called [param name] of the given [param type] with [param default] as its default value, at [param position] in the parameter list (the order the Inspector of an instance shows them in). A [param position] of [code]-1[/code] appends it, as does a [param position] equal to [method get_parameter_count]. Returns [constant OK] on success, [constant ERR_INVALID_PARAMETER] if the name is not an identifier, the type is unknown or the position is not [code]-1[/code] or in the range [code][lb]0, get_parameter_count()[rb][/code], and [constant ERR_ALREADY_EXISTS] if the name is taken. The checks are made in that order and the first that fails decides the error: a taken name with a position out of range gives [constant ERR_INVALID_PARAMETER].
 				The default is not checked against the type. It should be a value of the type's kind: a [float], an [int], a [bool], a [Vector2], a [Vector3], a [Color], or a [Texture2D], [Curve] or [Gradient] (or [code]null[/code]).
 			</description>
 		</method>
@@ -63,14 +63,14 @@
 			<param index="0" name="index" type="int" />
 			<description>
 				Returns the reasons the emitter at [param index] cannot be used, or an empty array if it is fine. These are the messages of [method validate_emitter] followed by the errors of the compile of the emitter's current state. Compile errors include, for example, [code]Custom attributes exceed 24 floats.[/code], a parameter bound to a property of another type ([code]Parameter x has the wrong type for y.[/code]), a block that is set up wrongly (such as a [VFXBlockSetAttribute] without a name) and an error in a [VFXBlockCustomCode] block ([code]Custom Code: ... (line n of the block).[/code]).
-				Calling this compiles the emitter now if its shader is out of date. While the list is not empty, the emitter keeps its last good shader (see [method get_emitter_shader]).
+				Calling this compiles the emitter now if its shader is out of date, like [method get_emitter_shader]. While the list is not empty, the emitter keeps its last good shader.
 			</description>
 		</method>
 		<method name="get_emitter_shader">
 			<return type="Shader" />
 			<param index="0" name="index" type="int" />
 			<description>
-				Returns the particle shader of the emitter at [param index], shared by every instance of the system. It is compiled now if it is out of date. If the latest compile failed, it is the last shader that compiled; if the emitter never compiled, it is [code]null[/code]. The returned object stays the same for the life of the emitter: a successful recompile updates its code in place.
+				Returns the particle shader of the emitter at [param index], shared by every instance of the system. It is compiled now if it is out of date. If the latest compile failed, it is the last shader that compiled; if the emitter never compiled, it is [code]null[/code]. The returned object stays the same for the life of the emitter: a successful recompile updates its code in place. If this compile changes a shader that instances already use, [signal shaders_changed] is emitted before this method returns (when it is called on the main thread; on another thread, at the queued recompile), so their materials get the values of any new uniforms at once.
 				The source can be read from [member Shader.code]; it is ordinary particle-shader code.
 			</description>
 		</method>
@@ -140,7 +140,7 @@
 			<return type="void" />
 			<param index="0" name="name" type="StringName" />
 			<description>
-				Removes the parameter called [param name]. An unknown name is an error. Blocks that are still bound to the parameter keep their binding: each such emitter then reports [code]Missing parameter: name.[/code] and keeps its last good shader until the binding is removed. Overrides of the parameter on instances are dropped.
+				Removes the parameter called [param name]. An unknown name is an error. Blocks that are still bound to the parameter keep their binding: each emitter with such an enabled block then reports [code]Missing parameter: name.[/code] and keeps its last good shader until the binding is removed or the block is disabled (the bindings of a disabled block are not checked). Overrides of the parameter on instances are dropped.
 			</description>
 		</method>
 		<method name="rename_parameter">
@@ -165,7 +165,7 @@
 			<param index="0" name="name" type="StringName" />
 			<param index="1" name="type" type="int" enum="VFXSystem.ParameterType" />
 			<description>
-				Changes the type of the parameter called [param name]. The default becomes the default of the new type: [code]0[/code], [code]false[/code], a zero vector, white for a [Color], and [code]null[/code] for a texture, curve or gradient. Bindings are kept; a binding that the new type does not fit is reported as an error of the emitter ([code]Parameter x has the wrong type for y.[/code]) by [method get_emitter_errors]. Overrides on instances that do not fit the new type are dropped.
+				Changes the type of the parameter called [param name]. The default becomes the default of the new type: [code]0[/code], [code]false[/code], a zero vector, white for a [Color], and [code]null[/code] for a texture, curve or gradient. Bindings are kept; a binding that the new type does not fit is reported as an error of the emitter ([code]Parameter x has the wrong type for y.[/code]) by [method get_emitter_errors]. Overrides on instances that do not fit the new type are dropped; those that do are converted to it (a [code]2.5[/code] float override of a parameter that becomes [constant PARAM_INT] is [code]2[/code]), and one that converts to the new default is no longer an override.
 				Returns [constant OK] on success (also if the type is the same, which changes nothing), [constant ERR_DOES_NOT_EXIST] if the name is unknown and [constant ERR_INVALID_PARAMETER] if the type is unknown.
 			</description>
 		</method>
@@ -177,8 +177,9 @@
 				- [code]Event target is out of range.[/code]
 				- [code]Event target cannot be the emitter itself.[/code]
 				- [code]Event target must use the Event spawn mode.[/code]
+				- [code]Event links form a cycle.[/code], on every emitter of a cycle: following the event targets (each in the Event spawn mode) leads back to the emitter, so none of them is ever started.
 				- [code]Emitter is targeted by more than one emitter.[/code]
-				- [code]Event spawn mode needs an emitter that targets this one.[/code]
+				- [code]Event spawn mode needs an emitter that targets this one.[/code] An emitter that targets itself does not count as its own source.
 				- [code]Missing parameter: name.[/code], once for each parameter that an enabled block is bound to and that does not exist. Disabled blocks are not checked.
 				- [code]Emitter has no output.[/code]
 				Problems that are found only while generating the code (the 24 float limit, a binding of the wrong type, a bad custom attribute, a shader error in custom code) are added by [method get_emitter_errors].
@@ -192,7 +193,7 @@
 			Negative values are clamped to [code]0.0[/code].
 		</member>
 		<member name="emitters" type="VFXEmitter[]" setter="set_emitters" getter="get_emitters" default="[]">
-			The emitters of the effect, in order. The order matters: [member VFXEmitter.event_target] refers to an emitter by its position in this array, and a fixed [member VFXInstance3D.seed] derives each emitter's seed from its index. Prefer [method add_emitter], [method remove_emitter] and [method move_emitter], which keep the event targets in step; assigning the array does not change them. A [code]null[/code] entry, or an emitter that is already in the array, is skipped with an error.
+			The emitters of the effect, in order. The order matters: [member VFXEmitter.event_target] refers to an emitter by its position in this array, and a fixed [member VFXInstance3D.seed] derives each emitter's seed from its index. Prefer [method add_emitter], [method remove_emitter] and [method move_emitter], which keep the event targets in step; assigning the array does not change them. A [code]null[/code] entry (such as the empty element the Inspector adds) is skipped; an emitter that is already in the array is skipped with an error.
 		</member>
 		<member name="loop" type="bool" setter="set_loop" getter="is_loop" default="false">
 			If [code]true[/code], the timeline wraps around when it reaches [member duration] and the next cycle starts at once. Bursts that fall on the loop point fire at the end of the old cycle and at the start of the new one. It has no effect if [member duration] is [code]0.0[/code]. A looping effect never emits [signal VFXInstance3D.finished] by itself.
@@ -204,7 +205,7 @@
 	<signals>
 		<signal name="shaders_changed">
 			<description>
-				Emitted after a recompile in which at least one emitter's shader changed (its code, or the constant textures it uses) or an emitter got its first shader. A [VFXInstance3D] listens to it to refresh its materials and the values of the parameters the new shaders read. It is not emitted for a recompile that fails or changes nothing.
+				Emitted after a recompile in which at least one emitter's shader changed (its code, or the constant textures it uses) or an emitter got its first shader, and after a compile by [method get_emitter_shader] or another getter that changed a shader instances already use. A [VFXInstance3D] listens to it to refresh its materials and the values of the parameters the new shaders read. It is not emitted for a recompile that fails or changes nothing.
 			</description>
 		</signal>
 	</signals>
@@ -234,7 +235,7 @@
 			A [Curve], bound to the [member VFXBlockSizeOverLife.curve] property. Each instance turns it into a [CurveTexture] and the shader samples that through a [code]sampler2D[/code] that does not repeat. A change of the curve updates the texture.
 		</constant>
 		<constant name="PARAM_GRADIENT" value="8" enum="ParameterType">
-			A [Gradient], bound to a gradient property such as [member VFXBlockColor.gradient] or [member VFXBlockColorOverLife.gradient]. Each instance turns it into a [GradientTexture1D] and the shader samples that through a [code]sampler2D[/code] that does not repeat. The texture holds low dynamic range colours (components above [code]1.0[/code] are not kept). A change of the gradient updates the texture.
+			A [Gradient], bound to a gradient property such as [member VFXBlockColor.gradient] or [member VFXBlockColorOverLife.gradient]. Each instance turns it into a [GradientTexture1D] and the shader samples that through a [code]sampler2D[/code] that does not repeat. The texture keeps high dynamic range colours (components above [code]1.0[/code]). A change of the gradient updates the texture.
 		</constant>
 	</constants>
 </class>

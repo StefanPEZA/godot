@@ -32,6 +32,7 @@
 
 #include "vfx_block.h"
 
+#include "core/object/object_id.h"
 #include "core/templates/hash_map.h"
 #include "core/templates/local_vector.h"
 #include "core/variant/variant.h"
@@ -70,6 +71,8 @@ private:
 		int line = 0; // 0-based
 		int line_count = 0;
 		String block_name;
+		const VFXBlock *block = nullptr;
+		VFXBlock::Stage stage = VFXBlock::STAGE_INIT;
 	};
 
 	struct TextureUniform {
@@ -96,8 +99,15 @@ private:
 	String code; // Code written since the last _take_code().
 	LocalVector<UserCode> user_code_ranges; // Of the code written since the last _take_code().
 	PackedStringArray errors;
+	// What each of `errors` is about: the block (null for the emitter) and the stage it was
+	// generated for.
+	struct ErrorSource {
+		const VFXBlock *block = nullptr;
+		VFXBlock::Stage stage = VFXBlock::STAGE_INIT;
+	};
+	LocalVector<ErrorSource> error_sources;
 
-	void _add_error(const String &p_message);
+	void _add_error(const String &p_message, const VFXBlock *p_block = nullptr);
 	bool _find_property(const VFXBlock *p_block, const StringName &p_property, PropertyInfo &r_info) const;
 	// The system parameter the property is bound to, or -1 (also when the parameter is missing,
 	// which validation reports).
@@ -154,9 +164,37 @@ public:
 	const PackedStringArray &get_errors() const { return errors; }
 };
 
+// An error of an emitter with what it is about, so an editor can show it where it belongs: on
+// the blocks that cause it (by stage and index, and by identity), on the output, or on the
+// emitter as a whole.
+struct VFXCompileError {
+	enum Source {
+		// The emitter as a whole: its event links and spawn mode, the room for custom attributes,
+		// the generated shader as a whole.
+		SOURCE_EMITTER,
+		// The blocks listed in `blocks`.
+		SOURCE_BLOCKS,
+		// The output, or the lack of one.
+		SOURCE_OUTPUT,
+	};
+	struct Block {
+		VFXBlock::Stage stage = VFXBlock::STAGE_INIT;
+		int index = -1; // In the emitter's block list of the stage.
+		ObjectID block;
+	};
+
+	String message;
+	Source source = SOURCE_EMITTER;
+	// For SOURCE_BLOCKS: every block the message is about (a missing parameter can be bound by
+	// several), in stage order and then list order.
+	LocalVector<Block> blocks;
+};
+
 struct VFXCompileResult {
 	String code;
 	PackedStringArray errors; // Validation messages first, then the generation errors.
+	// The same errors (one per message, in the same order) with their sources.
+	LocalVector<VFXCompileError> error_entries;
 	LocalVector<StringName> used_parameters; // In system parameter order.
 	HashMap<StringName, Ref<Texture2D>> textures; // Uniform name -> constant texture.
 };

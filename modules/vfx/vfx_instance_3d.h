@@ -90,6 +90,12 @@ class VFXInstance3D : public Node3D {
 	bool tail_pending = false;
 	double tail_left = 0.0;
 
+	// Set while the instance works on its nodes. A `shaders_changed` that comes in meanwhile (a
+	// shader the instance asked for was compiled and announced at once) is handled when the work
+	// is done.
+	bool updating_nodes = false;
+	bool shaders_changed_pending = false;
+
 	void _start_timeline();
 	// Moves `time` on by an effect-time step, firing bursts; may end emission.
 	void _advance_timeline(double p_step);
@@ -126,17 +132,25 @@ class VFXInstance3D : public Node3D {
 
 	void _system_changed();
 	void _shaders_changed();
-	// Brings the nodes in line with the emitter list. Does nothing if it has not changed.
+	// Runs the pending refresh unless the instance is working on its nodes.
+	void _flush_shaders_changed();
+	// Gives every material its emitter's current shader and the values of the parameters it reads.
+	void _refresh_shaders();
+	// Brings the nodes in line with the emitter list. Does nothing if it has not changed. The new
+	// list is built aside: `emitter_nodes` is never half built (it is empty meanwhile).
 	void _sync_emitters();
+	// How many nodes the loops over the nodes may visit: the nodes that also have an emitter in the
+	// system (the list can be a step behind the system while a listener runs).
+	int _node_count() const;
 	void _free_emitter_nodes(const LocalVector<EmitterNode> &p_nodes);
 	void _clear_emitter_nodes();
 	EmitterNode _create_emitter_node(int p_index);
 	// Everything but the event link, which needs every node to exist.
 	void _configure_emitter_node(int p_index, EmitterNode &p_entry);
 	// Whether the emitter's event link is one validation accepts: a target in range, not the
-	// emitter itself, in Event mode and targeted by no other emitter. Only such a link is wired:
-	// the renderer stops and clears a sub-emitter target that is emitting. The target must also
-	// have a shader.
+	// emitter itself, in Event mode, targeted by no other emitter and not part of a cycle. Only
+	// such a link is wired: the renderer stops and clears a sub-emitter target that is emitting.
+	// Both ends must also be enabled, and the target must have a shader.
 	bool _is_event_link_valid(int p_index) const;
 	void _update_sub_emitter(int p_index);
 
@@ -206,6 +220,13 @@ public:
 
 	// The node that plays the emitter; not bound, for tests and the editor.
 	GPUParticles3D *get_emitter_node(int p_index) const;
+
+#ifdef TOOLS_ENABLED
+	// Called when an edit of the system drops overrides of the instance (their parameter was
+	// removed, renamed or retyped to a type that does not take them) or converts them to a new
+	// type: what a saved scene holds has changed. The editor marks the scene unsaved. Not bound.
+	static void (*overrides_pruned_callback)(VFXInstance3D *p_instance);
+#endif
 	// The particles the last advance() injected for the emitter's bursts; not bound, for tests.
 	int get_last_burst_count(int p_index) const;
 };

@@ -5,7 +5,7 @@
 	</brief_description>
 	<description>
 		Accelerates each particle towards [member target] with an acceleration of [member strength]. The pull has the same strength at any distance and fades out over the last [code]0.0001[/code] metres, so a particle does not jitter around the target. A negative strength pushes the particles away.
-		If [member kill_radius] is above [code]0.0[/code], particles that come closer than it to the target are deactivated. That is not a natural death: no on-death event fires for such a particle.
+		If [member kill_radius] is above [code]0.0[/code], particles that come closer than it to the target are deactivated. That is not a natural death: no on-death event fires for such a particle, even if it is killed on the last frame of its life.
 	</description>
 	<tutorials>
 	</tutorials>

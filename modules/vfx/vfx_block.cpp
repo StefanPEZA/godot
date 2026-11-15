@@ -51,11 +51,14 @@ void VFXBlock::bind_property(const StringName &p_property, const StringName &p_p
 		return;
 	}
 	bindings[p_property] = p_parameter;
+	// A block may show or hide properties by their bindings (see _validate_property()).
+	notify_property_list_changed();
 	emit_changed();
 }
 
 void VFXBlock::unbind_property(const StringName &p_property) {
 	if (bindings.erase(p_property)) {
+		notify_property_list_changed();
 		emit_changed();
 	}
 }
@@ -70,6 +73,7 @@ Dictionary VFXBlock::get_bindings() const {
 }
 
 void VFXBlock::set_bindings(const Dictionary &p_bindings) {
+	const Array old_properties = bindings.keys();
 	bindings.clear();
 	for (const KeyValue<Variant, Variant> &entry : p_bindings) {
 		const Variant::Type key_type = entry.key.get_type();
@@ -82,14 +86,24 @@ void VFXBlock::set_bindings(const Dictionary &p_bindings) {
 		ERR_CONTINUE_MSG(property == StringName() || parameter == StringName(), "A binding cannot use an empty name.");
 		bindings[property] = parameter;
 	}
+	// Only a change of which properties are bound can change what the Inspector shows.
+	bool same_properties = old_properties.size() == bindings.size();
+	for (int i = 0; same_properties && i < old_properties.size(); i++) {
+		same_properties = bindings.has(old_properties[i]);
+	}
+	if (!same_properties) {
+		notify_property_list_changed();
+	}
 	emit_changed();
 }
 
 bool VFXBlock::rename_bound_parameter(const StringName &p_from, const StringName &p_to) {
 	bool renamed = false;
-	for (const KeyValue<Variant, Variant> &entry : bindings) {
-		if (StringName(entry.value) == p_from) {
-			bindings[entry.key] = p_to;
+	// Over a copy of the keys: the dictionary is not written while it is iterated.
+	const Array keys = bindings.keys();
+	for (const Variant &key : keys) {
+		if (StringName(bindings[key]) == p_from) {
+			bindings[key] = p_to;
 			renamed = true;
 		}
 	}

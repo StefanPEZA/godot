@@ -105,10 +105,31 @@ Ref<Texture2D> VFXOutputBillboard::get_texture() const {
 	return texture;
 }
 
+void VFXOutputBillboard::_frames_changed(bool p_was_flipbook) {
+	_update_material();
+	if (_is_flipbook() != p_was_flipbook) {
+		// The flipbook settings are shown only for a sheet of several frames. Only then: a list
+		// rebuild on every step would interrupt a drag of the frame count.
+		notify_property_list_changed();
+	}
+	emit_changed();
+}
+
+bool VFXOutputBillboard::_is_flipbook() const {
+	return h_frames * v_frames > 1;
+}
+
+void VFXOutputBillboard::_validate_property(PropertyInfo &p_property) const {
+	// A single frame has no flipbook to play.
+	if ((p_property.name == "flipbook_fps" || p_property.name == "flipbook_loop") && !_is_flipbook()) {
+		p_property.usage &= ~PROPERTY_USAGE_EDITOR;
+	}
+}
+
 void VFXOutputBillboard::set_h_frames(int p_frames) {
+	const bool was_flipbook = _is_flipbook();
 	if (assign(h_frames, CLAMP(p_frames, 1, MAX_FRAMES))) {
-		_update_material();
-		emit_changed();
+		_frames_changed(was_flipbook);
 	}
 }
 
@@ -117,9 +138,9 @@ int VFXOutputBillboard::get_h_frames() const {
 }
 
 void VFXOutputBillboard::set_v_frames(int p_frames) {
+	const bool was_flipbook = _is_flipbook();
 	if (assign(v_frames, CLAMP(p_frames, 1, MAX_FRAMES))) {
-		_update_material();
-		emit_changed();
+		_frames_changed(was_flipbook);
 	}
 }
 

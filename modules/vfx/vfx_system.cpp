@@ -32,6 +32,7 @@
 
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
+#include "core/os/thread.h"
 
 namespace {
 
@@ -55,29 +56,78 @@ int remap_moved_index(int p_target, int p_from, int p_to, int p_count) {
 
 } // namespace
 
-void VFXSystem::_emitter_changed() {
-	if (!batching) {
-		emit_changed();
+Callable VFXSystem::_emitter_callable(const Ref<VFXEmitter> &p_emitter) {
+	return callable_mp(this, &VFXSystem::_emitter_changed).bind(p_emitter->get_instance_id());
+}
+
+void VFXSystem::_emitter_changed(ObjectID p_emitter) {
+	if (batching) {
+		return;
 	}
+	_mark_emitter_dirty(p_emitter);
+	// _changed() runs first among the listeners of `changed` (it connects at creation) and takes
+	// the flag: the emitter is marked already. A `changed` that is held back and emitted later
+	// (while the system is being loaded) finds the flag cleared and marks every emitter.
+	emitter_change = true;
+	emit_changed();
+	emitter_change = false;
 }
 
 void VFXSystem::_notification(int p_what) {
 	if (p_what == NOTIFICATION_POSTINITIALIZE) {
-		// Every change, whoever emits it, makes the shaders out of date.
+		// Every change, whoever emits it, makes shaders out of date.
 		connect_changed(callable_mp(this, &VFXSystem::_changed));
 	}
 }
 
 void VFXSystem::_changed() {
-	_prune_shader_cache();
+	const bool from_emitter = emitter_change;
+	emitter_change = false;
+	bool queue = false;
+	{
+		MutexLock lock(cache_mutex);
+		_prune_shader_cache();
+		if (!from_emitter) {
+			// The system itself changed: its emitter list, parameters or timeline.
+			_mark_all_dirty();
+		}
+		// Every emitter is compiled at the deferred recompile, whether its shader was asked for or
+		// not: a loaded or built system has its shaders before an instance first plays it.
+		if (!recompile_queued && !emitters.is_empty()) {
+			recompile_queued = true;
+			queue = true;
+		}
+	}
+	if (queue) {
+		callable_mp(this, &VFXSystem::recompile_now).call_deferred();
+	}
+}
+
+void VFXSystem::_mark_all_dirty() {
 	for (KeyValue<ObjectID, EmitterShader> &entry : shader_cache) {
 		entry.value.dirty = true;
 	}
-	// Every emitter is compiled at the deferred recompile, whether its shader was asked for or not:
-	// a loaded or built system has its shaders before an instance first plays it.
-	if (!recompile_queued && !emitters.is_empty()) {
-		recompile_queued = true;
-		callable_mp(this, &VFXSystem::recompile_now).call_deferred();
+	event_links.clear();
+	for (const Ref<VFXEmitter> &emitter : emitters) {
+		EventLink &link = event_links[emitter->get_instance_id()];
+		link.target = emitter->get_event_target();
+		link.spawn_mode = emitter->get_spawn_mode();
+	}
+}
+
+void VFXSystem::_mark_emitter_dirty(ObjectID p_emitter) {
+	MutexLock lock(cache_mutex);
+	const EventLink *link = event_links.getptr(p_emitter);
+	const VFXEmitter *emitter = Object::cast_to<VFXEmitter>(ObjectDB::get_instance(p_emitter));
+	// Only the emitter's own code depends on its blocks, output and settings, but the validation
+	// of every emitter depends on the event links and spawn modes of all of them.
+	if (!link || !emitter || link->target != emitter->get_event_target() || link->spawn_mode != emitter->get_spawn_mode()) {
+		_mark_all_dirty();
+		return;
+	}
+	EmitterShader *entry = shader_cache.getptr(p_emitter);
+	if (entry) {
+		entry->dirty = true;
 	}
 }
 
@@ -101,42 +151,27 @@ void VFXSystem::_prune_shader_cache() {
 }
 
 bool VFXSystem::_compile_emitter(int p_index) {
-	EmitterShader &entry = shader_cache[emitters[p_index]->get_instance_id()];
-	entry.dirty = false;
-	VFXCompileResult result = VFXCompiler::compile_emitter(this, p_index);
-	entry.errors = result.errors;
+	const ObjectID emitter_id = emitters[p_index]->get_instance_id();
+	EmitterShader *entry = &shader_cache[emitter_id];
+	entry->dirty = false;
+	const VFXCompileResult result = VFXCompiler::compile_emitter(this, p_index);
+	entry->errors = result.errors;
+	entry->error_entries = result.error_entries;
 	if (!result.errors.is_empty()) {
 		return false;
 	}
 
 	bool changed = false;
-	if (entry.shader.is_null()) {
-		entry.shader.instantiate();
+	if (entry->shader.is_null()) {
+		entry->shader.instantiate();
 		changed = true;
 	}
-	// The code goes first: a Shader only gets its RenderingServer shader once it has code, and a
-	// default texture set before that is kept on the resource but never reaches the server (nor is
-	// it pushed there later).
-	if (entry.shader->get_code() != result.code) {
-		entry.shader->set_code(result.code);
-		changed = true;
-	}
-	// Constant textures live on the shared shader, so every instance gets them.
-	for (const KeyValue<StringName, Ref<Texture2D>> &texture : entry.result.textures) {
-		if (!result.textures.has(texture.key)) {
-			entry.shader->set_default_texture_parameter(texture.key, Ref<Texture>());
-			changed = true;
-		}
-	}
-	for (const KeyValue<StringName, Ref<Texture2D>> &texture : result.textures) {
-		const Ref<Texture2D> *old = entry.result.textures.getptr(texture.key);
-		if (!old || *old != texture.value) {
-			entry.shader->set_default_texture_parameter(texture.key, texture.value);
-			changed = true;
-		}
-	}
-	entry.result = result;
-	entry.parameters.clear();
+	// The entry holds the new result before the Shader hears of it, so a listener of the Shader's
+	// `changed` that reads the system finds the result that goes with the new code.
+	const Ref<Shader> shader = entry->shader;
+	const HashMap<StringName, Ref<Texture2D>> old_textures(entry->result.textures);
+	entry->result = result;
+	entry->parameters.clear();
 	for (const StringName &parameter_name : result.used_parameters) {
 		const int index = find_parameter(parameter_name);
 		ERR_CONTINUE(index == -1);
@@ -144,64 +179,167 @@ bool VFXSystem::_compile_emitter(int p_index) {
 		used.name = parameter_name;
 		used.type = parameters[index].type;
 		used.default_value = parameters[index].default_value;
-		entry.parameters.push_back(used);
+		entry->parameters.push_back(used);
+	}
+
+	// Each setter below emits the Shader's `changed`. Its listeners may read the system, not edit it
+	// (see `cache_mutex`); one that does anyway can remove this emitter, which erases the entry (and
+	// so the Shader may get a new entry or none). The rest of the update is then left out: nothing
+	// here touches the entry after a setter, and the compile stops once the Shader is not the
+	// emitter's any more.
+	const auto still_cached = [&]() {
+		const EmitterShader *current = shader_cache.getptr(emitter_id);
+		return current && current->shader == shader;
+	};
+	// The code goes first: a Shader only gets its RenderingServer shader once it has code, and a
+	// default texture set before that is kept on the resource but never reaches the server (nor is
+	// it pushed there later).
+	if (shader->get_code() != result.code) {
+		shader->set_code(result.code);
+		changed = true;
+		if (!still_cached()) {
+			return changed;
+		}
+	}
+	// Constant textures live on the shared shader, so every instance gets them.
+	for (const KeyValue<StringName, Ref<Texture2D>> &texture : old_textures) {
+		if (!result.textures.has(texture.key)) {
+			shader->set_default_texture_parameter(texture.key, Ref<Texture>());
+			changed = true;
+			if (!still_cached()) {
+				return changed;
+			}
+		}
+	}
+	for (const KeyValue<StringName, Ref<Texture2D>> &texture : result.textures) {
+		const Ref<Texture2D> *old = old_textures.getptr(texture.key);
+		if (!old || *old != texture.value) {
+			shader->set_default_texture_parameter(texture.key, texture.value);
+			changed = true;
+			if (!still_cached()) {
+				return changed;
+			}
+		}
 	}
 	return changed;
 }
 
-VFXSystem::EmitterShader *VFXSystem::_get_compiled(int p_index) {
+VFXSystem::EmitterShader *VFXSystem::_get_compiled(int p_index, bool &r_announce) {
 	ERR_FAIL_INDEX_V(p_index, emitters.size(), nullptr);
-	EmitterShader *entry = shader_cache.getptr(emitters[p_index]->get_instance_id());
+	// By identity: a listener of the cached Shader may change the emitter list while it compiles.
+	const ObjectID emitter_id = emitters[p_index]->get_instance_id();
+	EmitterShader *entry = shader_cache.getptr(emitter_id);
 	if (entry && !entry->dirty) {
 		return entry;
 	}
-	// A changed entry already has a recompile queued, which announces it. A new one (asked for
-	// before the queued recompile ran) is not worth announcing: nobody held its shader yet.
+	// A new entry (asked for before the queued recompile ran) is not worth announcing: nobody
+	// held its shader yet.
 	if (_compile_emitter(p_index) && entry) {
-		shaders_changed_pending = true;
+		r_announce = true;
 	}
-	return shader_cache.getptr(emitters[p_index]->get_instance_id());
+	return shader_cache.getptr(emitter_id);
+}
+
+void VFXSystem::_announce(bool p_announce) {
+	if (!p_announce) {
+		return;
+	}
+	// The listeners (instances in the scene, the editor) live on the main thread.
+	if (Thread::is_main_thread()) {
+		emit_signal(SNAME("shaders_changed"));
+		return;
+	}
+	// A shader that changed has a recompile queued (marking it dirty queued one), which announces
+	// it on the thread that edited the system.
+	MutexLock lock(cache_mutex);
+	shaders_changed_pending = true;
 }
 
 Ref<Shader> VFXSystem::get_emitter_shader(int p_index) {
-	const EmitterShader *entry = _get_compiled(p_index);
-	return entry ? entry->shader : Ref<Shader>();
+	Ref<Shader> ret;
+	bool announce = false;
+	{
+		MutexLock lock(cache_mutex);
+		const EmitterShader *entry = _get_compiled(p_index, announce);
+		if (entry) {
+			ret = entry->shader;
+		}
+	}
+	_announce(announce);
+	return ret;
 }
 
 PackedStringArray VFXSystem::get_emitter_errors(int p_index) {
-	const EmitterShader *entry = _get_compiled(p_index);
-	return entry ? entry->errors : PackedStringArray();
+	PackedStringArray ret;
+	bool announce = false;
+	{
+		MutexLock lock(cache_mutex);
+		const EmitterShader *entry = _get_compiled(p_index, announce);
+		if (entry) {
+			ret = entry->errors;
+		}
+	}
+	_announce(announce);
+	return ret;
+}
+
+LocalVector<VFXCompileError> VFXSystem::get_emitter_error_entries(int p_index) {
+	LocalVector<VFXCompileError> ret;
+	bool announce = false;
+	{
+		MutexLock lock(cache_mutex);
+		const EmitterShader *entry = _get_compiled(p_index, announce);
+		if (entry) {
+			ret = entry->error_entries;
+		}
+	}
+	_announce(announce);
+	return ret;
 }
 
 LocalVector<StringName> VFXSystem::get_emitter_used_parameters(int p_index) {
 	LocalVector<StringName> ret;
-	const EmitterShader *entry = _get_compiled(p_index);
-	if (entry) {
-		ret = entry->result.used_parameters;
+	bool announce = false;
+	{
+		MutexLock lock(cache_mutex);
+		const EmitterShader *entry = _get_compiled(p_index, announce);
+		if (entry) {
+			ret = entry->result.used_parameters;
+		}
 	}
+	_announce(announce);
 	return ret;
 }
 
 LocalVector<VFXSystem::UsedParameter> VFXSystem::get_emitter_parameter_snapshot(int p_index) {
 	LocalVector<UsedParameter> ret;
-	const EmitterShader *entry = _get_compiled(p_index);
-	if (entry) {
-		ret = entry->parameters;
+	bool announce = false;
+	{
+		MutexLock lock(cache_mutex);
+		const EmitterShader *entry = _get_compiled(p_index, announce);
+		if (entry) {
+			ret = entry->parameters;
+		}
 	}
+	_announce(announce);
 	return ret;
 }
 
 void VFXSystem::recompile_now() {
-	recompile_queued = false;
-	_prune_shader_cache();
-	bool changed = shaders_changed_pending;
-	shaders_changed_pending = false;
-	// In emitter order, so the compiles (and any errors they print) are deterministic. An emitter
-	// that has no entry yet is compiled too.
-	for (int i = 0; i < emitters.size(); i++) {
-		const EmitterShader *entry = shader_cache.getptr(emitters[i]->get_instance_id());
-		if (!entry || entry->dirty) {
-			changed = _compile_emitter(i) || changed;
+	bool changed = false;
+	{
+		MutexLock lock(cache_mutex);
+		recompile_queued = false;
+		_prune_shader_cache();
+		changed = shaders_changed_pending;
+		shaders_changed_pending = false;
+		// In emitter order, so the compiles (and any errors they print) are deterministic. An
+		// emitter that has no entry yet is compiled too.
+		for (int i = 0; i < emitters.size(); i++) {
+			const EmitterShader *entry = shader_cache.getptr(emitters[i]->get_instance_id());
+			if (!entry || entry->dirty) {
+				changed = _compile_emitter(i) || changed;
+			}
 		}
 	}
 	if (changed) {
@@ -244,7 +382,7 @@ void VFXSystem::add_emitter(const Ref<VFXEmitter> &p_emitter, int p_position) {
 	}
 	const int old_count = emitters.size();
 	emitters.insert(p_position, p_emitter);
-	p_emitter->connect_changed(callable_mp(this, &VFXSystem::_emitter_changed));
+	p_emitter->connect_changed(_emitter_callable(p_emitter));
 	// The emitters behind the new one moved up by one: their event links follow them.
 	batching = true;
 	for (const Ref<VFXEmitter> &emitter : emitters) {
@@ -273,7 +411,7 @@ void VFXSystem::_remove_event_targets(int p_removed, int p_old_count) {
 void VFXSystem::remove_emitter(int p_index) {
 	ERR_FAIL_INDEX(p_index, emitters.size());
 	const int old_count = emitters.size();
-	emitters[p_index]->disconnect_changed(callable_mp(this, &VFXSystem::_emitter_changed));
+	emitters[p_index]->disconnect_changed(_emitter_callable(emitters[p_index]));
 	emitters.remove_at(p_index);
 	_remove_event_targets(p_index, old_count);
 	emit_changed();
@@ -311,16 +449,19 @@ Ref<VFXEmitter> VFXSystem::get_emitter(int p_index) const {
 
 void VFXSystem::_set_emitters(const TypedArray<VFXEmitter> &p_emitters) {
 	for (const Ref<VFXEmitter> &emitter : emitters) {
-		emitter->disconnect_changed(callable_mp(this, &VFXSystem::_emitter_changed));
+		emitter->disconnect_changed(_emitter_callable(emitter));
 	}
 	emitters.clear();
 
 	for (int i = 0; i < p_emitters.size(); i++) {
 		Ref<VFXEmitter> emitter = p_emitters[i];
-		ERR_CONTINUE_MSG(emitter.is_null(), "An emitter cannot be null.");
+		if (emitter.is_null()) {
+			// The empty entry the Inspector's "Add Element" makes: dropped, without an error.
+			continue;
+		}
 		ERR_CONTINUE_MSG(emitters.has(emitter), "The emitter is already in this system.");
 		emitters.push_back(emitter);
-		emitter->connect_changed(callable_mp(this, &VFXSystem::_emitter_changed));
+		emitter->connect_changed(_emitter_callable(emitter));
 	}
 	emit_changed();
 }
@@ -520,56 +661,113 @@ double VFXSystem::get_tail_time() const {
 PackedStringArray VFXSystem::validate_emitter(int p_index) const {
 	PackedStringArray messages;
 	ERR_FAIL_INDEX_V(p_index, emitters.size(), messages);
+	for (const VFXCompileError &entry : validate_emitter_entries(p_index)) {
+		messages.push_back(entry.message);
+	}
+	return messages;
+}
+
+LocalVector<VFXCompileError> VFXSystem::validate_emitter_entries(int p_index) const {
+	LocalVector<VFXCompileError> entries;
+	ERR_FAIL_INDEX_V(p_index, emitters.size(), entries);
 	const Ref<VFXEmitter> &emitter = emitters[p_index];
 	const int count = emitters.size();
+	const auto add = [&](const String &p_message, VFXCompileError::Source p_source) {
+		VFXCompileError entry;
+		entry.message = p_message;
+		entry.source = p_source;
+		entries.push_back(entry);
+	};
 
 	const int target = emitter->get_event_target();
 	if (target != -1) {
 		if (target < 0 || target >= count) {
-			messages.push_back("Event target is out of range.");
+			add("Event target is out of range.", VFXCompileError::SOURCE_EMITTER);
 		} else if (target == p_index) {
-			messages.push_back("Event target cannot be the emitter itself.");
+			add("Event target cannot be the emitter itself.", VFXCompileError::SOURCE_EMITTER);
 		} else if (emitters[target]->get_spawn_mode() != VFXEmitter::SPAWN_EVENT) {
-			messages.push_back("Event target must use the Event spawn mode.");
+			add("Event target must use the Event spawn mode.", VFXCompileError::SOURCE_EMITTER);
 		}
 	}
+	// Event emitters in a cycle only spawn when another of them does: none ever starts.
+	if (is_in_event_cycle(p_index)) {
+		add("Event links form a cycle.", VFXCompileError::SOURCE_EMITTER);
+	}
 
+	// An emitter that targets itself is not a source of its own (that link is never made).
 	int sources = 0;
 	for (int i = 0; i < count; i++) {
-		if (emitters[i]->get_event_target() == p_index) {
+		if (i != p_index && emitters[i]->get_event_target() == p_index) {
 			sources++;
 		}
 	}
 	if (sources > 1) {
-		messages.push_back("Emitter is targeted by more than one emitter.");
+		add("Emitter is targeted by more than one emitter.", VFXCompileError::SOURCE_EMITTER);
 	}
 	if (emitter->get_spawn_mode() == VFXEmitter::SPAWN_EVENT && sources == 0) {
-		messages.push_back("Event spawn mode needs an emitter that targets this one.");
+		add("Event spawn mode needs an emitter that targets this one.", VFXCompileError::SOURCE_EMITTER);
 	}
 
-	// Blocks that are switched off generate no code, so their bindings cannot fail.
-	Vector<StringName> missing;
+	// Blocks that are switched off generate no code, so their bindings cannot fail. A missing
+	// parameter is reported once, about every block bound to it.
+	LocalVector<StringName> missing;
+	LocalVector<LocalVector<VFXCompileError::Block>> missing_blocks;
 	for (const VFXBlock::Stage stage : { VFXBlock::STAGE_INIT, VFXBlock::STAGE_UPDATE }) {
-		for (const Ref<VFXBlock> &block : emitter->get_blocks(stage)) {
+		const Vector<Ref<VFXBlock>> &blocks = emitter->get_blocks(stage);
+		for (int i = 0; i < blocks.size(); i++) {
+			const Ref<VFXBlock> &block = blocks[i];
 			if (!block->is_enabled()) {
 				continue;
 			}
 			for (const KeyValue<Variant, Variant> &binding : block->get_bindings()) {
 				const StringName parameter = binding.value;
-				if (find_parameter(parameter) == -1 && !missing.has(parameter)) {
+				if (find_parameter(parameter) != -1) {
+					continue;
+				}
+				int64_t slot = missing.find(parameter);
+				if (slot == -1) {
+					slot = missing.size();
 					missing.push_back(parameter);
+					missing_blocks.push_back(LocalVector<VFXCompileError::Block>());
+				}
+				LocalVector<VFXCompileError::Block> &sources_of = missing_blocks[slot];
+				if (sources_of.is_empty() || sources_of[sources_of.size() - 1].block != block->get_instance_id() || sources_of[sources_of.size() - 1].stage != stage) {
+					VFXCompileError::Block source;
+					source.stage = stage;
+					source.index = i;
+					source.block = block->get_instance_id();
+					sources_of.push_back(source);
 				}
 			}
 		}
 	}
-	for (const StringName &parameter_name : missing) {
-		messages.push_back(vformat("Missing parameter: %s.", parameter_name));
+	for (uint32_t i = 0; i < missing.size(); i++) {
+		add(vformat("Missing parameter: %s.", missing[i]), VFXCompileError::SOURCE_BLOCKS);
+		entries[entries.size() - 1].blocks = missing_blocks[i];
 	}
 
 	if (emitter->get_output().is_null()) {
-		messages.push_back("Emitter has no output.");
+		add("Emitter has no output.", VFXCompileError::SOURCE_OUTPUT);
 	}
-	return messages;
+	return entries;
+}
+
+bool VFXSystem::is_in_event_cycle(int p_index) const {
+	ERR_FAIL_INDEX_V(p_index, emitters.size(), false);
+	const int count = emitters.size();
+	int current = p_index;
+	// A path that has not come back after visiting every emitter is caught in another cycle.
+	for (int step = 0; step < count; step++) {
+		const int target = emitters[current]->get_event_target();
+		if (target < 0 || target >= count || target == current || emitters[target]->get_spawn_mode() != VFXEmitter::SPAWN_EVENT) {
+			return false;
+		}
+		if (target == p_index) {
+			return true;
+		}
+		current = target;
+	}
+	return false;
 }
 
 void VFXSystem::_bind_methods() {

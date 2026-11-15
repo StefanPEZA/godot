@@ -47,7 +47,8 @@
 // `inner_radius`. Box: `extents` are half sizes. Ring: a circle (or annulus) of `radius` in the
 // XZ plane. Cone: a frustum opening along +Y from a base disc of `radius`, `height` long and
 // widening by `angle_degrees`; `surface_only` is its side wall. All volumes and surfaces are
-// sampled uniformly. `inner_radius` is used by Sphere and Ring volumes only.
+// sampled uniformly. `inner_radius` is used by Sphere and Ring volumes only. The Inspector
+// hides the properties the shape does not read (they stay saved), unless they are bound.
 class VFXBlockPositionShape : public VFXBlock {
 	GDCLASS(VFXBlockPositionShape, VFXBlock);
 
@@ -71,6 +72,7 @@ private:
 
 protected:
 	static void _bind_methods();
+	void _validate_property(PropertyInfo &p_property) const;
 
 public:
 	void set_shape(Shape p_shape);
@@ -93,9 +95,12 @@ public:
 	virtual void generate(VFXCodeBuilder &p_builder, Stage p_stage) const override;
 };
 
-// Sets the velocity to a random speed along a direction. Direction: `direction`. Cone: a
-// uniformly random direction within `spread_degrees` of `direction`. Radial: away from the
-// emission origin (a random direction if the particle is exactly on it).
+// Sets the velocity to a random speed along a direction, carried out of emitter space by
+// EMISSION_TRANSFORM (so the node's scale scales it). Direction: `direction`. Cone: a uniformly
+// random direction within `spread_degrees` of `direction`. Radial: away from the emission origin
+// through the position the blocks before this one made (so it depends on the block order: a
+// Position block must come first), taken back into emitter space; a random direction if the
+// particle is exactly on the origin. The Inspector hides the properties the mode does not read.
 class VFXBlockVelocity : public VFXBlock {
 	GDCLASS(VFXBlockVelocity, VFXBlock);
 
@@ -115,6 +120,7 @@ private:
 
 protected:
 	static void _bind_methods();
+	void _validate_property(PropertyInfo &p_property) const;
 
 public:
 	void set_mode(Mode p_mode);
@@ -190,6 +196,7 @@ class VFXBlockColor : public VFXBlock {
 
 protected:
 	static void _bind_methods();
+	void _validate_property(PropertyInfo &p_property) const;
 
 public:
 	void set_color(const Color &p_color);

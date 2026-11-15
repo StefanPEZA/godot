@@ -4,7 +4,7 @@
 		An Initialize block that sets the colour of a particle, from a constant or a random sample of a gradient.
 	</brief_description>
 	<description>
-		Sets the colour of each particle: [member color], or a random sample of [member gradient] if a gradient is set (or the property is bound to a parameter), in which case [member color] is not used. Constant colours and gradient samples are converted from sRGB to linear, like the colours in the Inspector. Gradients hold low dynamic range colours.
+		Sets the colour of each particle: [member color], or a random sample of [member gradient] if a gradient is set (or the property is bound to a parameter), in which case [member color] is not used. Constant colours and gradient samples are converted from sRGB to linear, like the colours in the Inspector. Gradients keep high dynamic range colours: components above [code]1.0[/code] are kept, so a gradient can make particles glow. The Inspector shows [member color] only while the block has no gradient.
 		The colour is later multiplied by [VFXBlockColorOverLife], and it is what the output draws the particle with (see [VFXOutputBillboard]).
 	</description>
 	<tutorials>

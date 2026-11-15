@@ -39,8 +39,11 @@
 #include "vfx_system.h"
 
 #ifdef TOOLS_ENABLED
+#include "editor/vfx_binding_inspector.h"
 #include "editor/vfx_editor_plugin.h"
 #include "editor/vfx_graph.h"
+#include "editor/vfx_parameter_panel.h"
+#include "editor/vfx_preview.h"
 #endif
 
 #include "core/object/class_db.h"

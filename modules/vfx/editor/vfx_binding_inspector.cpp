@@ -1,0 +1,387 @@
+/**************************************************************************/
+/*  vfx_binding_inspector.cpp                                             */
+/**************************************************************************/
+/*                         This file is part of:                          */
+/*                             GODOT ENGINE                               */
+/*                        https://godotengine.org                         */
+/**************************************************************************/
+/* Copyright (c) 2014-present Godot Engine contributors (see AUTHORS.md). */
+/* Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.                  */
+/*                                                                        */
+/* Permission is hereby granted, free of charge, to any person obtaining  */
+/* a copy of this software and associated documentation files (the        */
+/* "Software"), to deal in the Software without restriction, including    */
+/* without limitation the rights to use, copy, modify, merge, publish,    */
+/* distribute, sublicense, and/or sell copies of the Software, and to     */
+/* permit persons to whom the Software is furnished to do so, subject to  */
+/* the following conditions:                                              */
+/*                                                                        */
+/* The above copyright notice and this permission notice shall be         */
+/* included in all copies or substantial portions of the Software.        */
+/*                                                                        */
+/* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,        */
+/* EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF     */
+/* MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. */
+/* IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY   */
+/* CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,   */
+/* TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE      */
+/* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
+/**************************************************************************/
+
+#include "vfx_binding_inspector.h"
+
+#include "vfx_editor_plugin.h"
+#include "vfx_parameter_panel.h"
+
+#include "core/core_string_names.h"
+#include "core/object/callable_mp.h"
+#include "core/object/class_db.h"
+#include "editor/editor_string_names.h"
+#include "editor/settings/editor_settings.h"
+#include "scene/gui/box_container.h"
+#include "scene/gui/line_edit.h"
+#include "scene/gui/menu_button.h"
+#include "scene/gui/popup_menu.h"
+
+namespace {
+
+constexpr int BIND_ID_UNBIND = 1 << 20;
+
+} // namespace
+
+// VFXBindingProperty
+
+bool VFXBindingProperty::is_bindable(Variant::Type p_type, PropertyHint p_hint, const String &p_hint_string, const String &p_path) {
+	if (p_path == "enabled") {
+		return false;
+	}
+	switch (p_type) {
+		case Variant::FLOAT:
+		case Variant::VECTOR2:
+		case Variant::VECTOR3:
+		case Variant::COLOR:
+			return true;
+		case Variant::INT:
+			return p_hint != PROPERTY_HINT_ENUM && p_hint != PROPERTY_HINT_FLAGS && p_hint != PROPERTY_HINT_ENUM_SUGGESTION;
+		case Variant::OBJECT:
+			return p_hint == PROPERTY_HINT_RESOURCE_TYPE && (p_hint_string == "Texture2D" || p_hint_string == "Curve" || p_hint_string == "Gradient");
+		default:
+			return false;
+	}
+}
+
+bool VFXBindingProperty::accepts(Variant::Type p_type, const String &p_hint_string, VFXSystem::ParameterType p_parameter_type) {
+	if (p_type == Variant::OBJECT) {
+		return VFXParameterPanel::get_resource_class(p_parameter_type) == p_hint_string;
+	}
+	return VFXParameterPanel::get_variant_type(p_parameter_type) == p_type;
+}
+
+void VFXBindingProperty::setup(Object *p_block, EditorProperty *p_editor, Variant::Type p_type, const String &p_hint_string, ObjectID p_vfx_editor, bool p_full_width) {
+	block = p_block->get_instance_id();
+	editor = p_editor;
+	property_type = p_type;
+	hint_string = p_hint_string;
+	vfx_editor = p_vfx_editor;
+	if (p_full_width) {
+		set_bottom_editor(hbox);
+	}
+
+	editor->set_h_size_flags(SIZE_EXPAND_FILL);
+	editor->set_draw_label(false);
+	editor->set_name_split_ratio(0.0);
+	editor->set_selectable(false);
+	hbox->add_child(editor);
+	hbox->move_child(editor, 0);
+	editor->connect(SNAME("property_changed"), callable_mp((EditorProperty *)this, &EditorProperty::emit_changed));
+	editor->connect(SNAME("resource_selected"), callable_mp(this, &VFXBindingProperty::_resource_selected));
+	editor->connect(SNAME("object_id_selected"), callable_mp(this, &VFXBindingProperty::_object_id_selected));
+}
+
+Ref<VFXSystem> VFXBindingProperty::_get_system() const {
+	const VFXEditor *dock = ObjectDB::get_instance<VFXEditor>(vfx_editor);
+	const Object *block_object = ObjectDB::get_instance(block);
+	if (!dock || !block_object || !dock->is_part_of_system(block_object)) {
+		return Ref<VFXSystem>();
+	}
+	return dock->get_system();
+}
+
+void VFXBindingProperty::update_property() {
+	editor->update_property();
+	_update_binding();
+}
+
+void VFXBindingProperty::_block_changed() {
+	_update_binding();
+}
+
+void VFXBindingProperty::_disconnect_system() {
+	const Callable on_changed = callable_mp(this, &VFXBindingProperty::_block_changed);
+	Object *connected = ObjectDB::get_instance(connected_system);
+	if (connected && connected->is_connected(CoreStringName(changed), on_changed)) {
+		connected->disconnect(CoreStringName(changed), on_changed);
+	}
+	connected_system = ObjectID();
+}
+
+void VFXBindingProperty::_follow_dock_system() {
+	const VFXEditor *dock = ObjectDB::get_instance<VFXEditor>(vfx_editor);
+	const Ref<VFXSystem> dock_system = dock && is_inside_tree() ? dock->get_system() : Ref<VFXSystem>();
+	const ObjectID dock_system_id = dock_system.is_valid() ? dock_system->get_instance_id() : ObjectID();
+	if (dock_system_id == connected_system) {
+		return;
+	}
+	// From the system it connected to (not the dock's new one) to the dock's.
+	_disconnect_system();
+	if (dock_system.is_valid()) {
+		dock_system->connect_changed(callable_mp(this, &VFXBindingProperty::_block_changed));
+		connected_system = dock_system_id;
+	}
+	// The binding may be valid, missing or of the wrong type in the other system.
+	_update_binding();
+}
+
+void VFXBindingProperty::_apply_bound_state() {
+	// Bound: read-only (so no revert arrow, nor "Revert Value" in the menu) and no key button.
+	applying_bound_state = true;
+	set_read_only(inspector_read_only || is_bound);
+	applying_bound_state = false;
+	EditorProperty::set_keying(keying_requested && !is_bound);
+	update_editor_property_status();
+}
+
+void VFXBindingProperty::set_keying(bool p_keying) {
+	keying_requested = p_keying;
+	EditorProperty::set_keying(p_keying && !is_bound);
+}
+
+void VFXBindingProperty::_update_binding() {
+	const VFXBlock *vfx_block = ObjectDB::get_instance<VFXBlock>(block);
+	if (!vfx_block || !editor) {
+		return;
+	}
+	const StringName binding = vfx_block->get_binding(editor->get_edited_property());
+	const bool bound = binding != StringName();
+	String text;
+	bool valid = true;
+	if (bound) {
+		text = binding;
+		const Ref<VFXSystem> system = _get_system();
+		const int index = system.is_valid() ? system->find_parameter(binding) : -1;
+		if (system.is_valid() && index == -1) {
+			text += " " + TTR("(missing)");
+			valid = false;
+		} else if (index != -1 && !accepts(property_type, hint_string, system->get_parameter_type(index))) {
+			text += " " + TTR("(wrong type)");
+			valid = false;
+		}
+	}
+	if (shown && binding == shown_binding && bound_edit->get_text() == text) {
+		return; // Nothing new: most edits of a block are not about its bindings.
+	}
+	shown = true;
+	shown_binding = binding;
+	if (is_bound != bound) {
+		is_bound = bound;
+		_apply_bound_state();
+	}
+
+	editor->set_visible(!bound);
+	bound_edit->set_visible(bound);
+	bound_edit->set_text(text);
+	if (valid) {
+		bound_edit->remove_theme_color_override(SNAME("font_uneditable_color"));
+	} else {
+		bound_edit->add_theme_color_override(SNAME("font_uneditable_color"), get_theme_color(SNAME("error_color"), EditorStringName(Editor)));
+	}
+	bound_edit->set_tooltip_text(bound ? vformat(TTR("Bound to the system parameter \"%s\": its value comes from the parameter (the instance's override, or its default)."), binding) : String());
+	bind_button->set_tooltip_text(bound ? TTR("Bind to another parameter, or unbind.") : TTR("Bind to a system parameter."));
+}
+
+void VFXBindingProperty::_bind_menu_about_to_popup() {
+	PopupMenu *popup = bind_button->get_popup();
+	popup->clear();
+	const VFXBlock *vfx_block = ObjectDB::get_instance<VFXBlock>(block);
+	const StringName binding = vfx_block && editor ? vfx_block->get_binding(editor->get_edited_property()) : StringName();
+	const Ref<VFXSystem> system = _get_system();
+	int fitting = 0;
+	if (system.is_valid()) {
+		for (int i = 0; i < system->get_parameter_count(); i++) {
+			if (!accepts(property_type, hint_string, system->get_parameter_type(i))) {
+				continue;
+			}
+			const StringName name = system->get_parameter_name(i);
+			popup->add_radio_check_item(name, i);
+			popup->set_item_metadata(-1, name);
+			popup->set_item_checked(-1, name == binding);
+			fitting++;
+		}
+	}
+	if (fitting == 0) {
+		popup->add_item(system.is_valid() ? TTR("No parameter of this type (add one in the VFX dock)") : TTR("Open the effect in the VFX dock to bind"));
+		popup->set_item_disabled(-1, true);
+	}
+	popup->add_separator();
+	popup->add_item(TTR("Unbind"), BIND_ID_UNBIND);
+	popup->set_item_disabled(-1, binding == StringName());
+}
+
+void VFXBindingProperty::_bind_id_pressed(int p_id) {
+	VFXEditor *dock = ObjectDB::get_instance<VFXEditor>(vfx_editor);
+	const Ref<VFXBlock> vfx_block = ObjectDB::get_instance<VFXBlock>(block);
+	if (!dock || vfx_block.is_null() || !editor) {
+		return;
+	}
+	const StringName bound_property = editor->get_edited_property();
+	if (p_id == BIND_ID_UNBIND) {
+		dock->unbind_block_property(vfx_block, bound_property);
+		return;
+	}
+	PopupMenu *popup = bind_button->get_popup();
+	const int index = popup->get_item_index(p_id);
+	ERR_FAIL_COND(index == -1);
+	dock->bind_block_property(vfx_block, bound_property, popup->get_item_metadata(index));
+}
+
+void VFXBindingProperty::_resource_selected(const String &p_path, const Ref<Resource> &p_resource) {
+	emit_signal(SNAME("resource_selected"), p_path, p_resource);
+}
+
+void VFXBindingProperty::_object_id_selected(const StringName &p_property, int64_t p_id) {
+	emit_signal(SNAME("object_id_selected"), p_property, p_id);
+}
+
+void VFXBindingProperty::_set_read_only(bool p_read_only) {
+	if (!applying_bound_state) {
+		inspector_read_only = p_read_only;
+		if (is_bound && !p_read_only) {
+			// The Inspector made it editable: it stays read-only while bound.
+			applying_bound_state = true;
+			set_read_only(true);
+			applying_bound_state = false;
+		}
+	}
+	// The usual editor and the bind menu follow the Inspector only.
+	if (editor) {
+		editor->set_read_only(inspector_read_only);
+	}
+	bind_button->set_disabled(inspector_read_only);
+}
+
+PopupMenu *VFXBindingProperty::get_bind_popup() {
+	_bind_menu_about_to_popup();
+	return bind_button->get_popup();
+}
+
+bool VFXBindingProperty::is_bound_shown() const {
+	return bound_edit->is_visible();
+}
+
+String VFXBindingProperty::get_bound_text() const {
+	return bound_edit->get_text();
+}
+
+bool VFXBindingProperty::is_revert_shown() const {
+	// As EditorProperty draws it.
+	return can_revert_to_default() && !is_read_only();
+}
+
+void VFXBindingProperty::_notification(int p_what) {
+	switch (p_what) {
+		case NOTIFICATION_ENTER_TREE: {
+			// The block's own `changed` covers bind and unbind; the system's covers a parameter
+			// that is renamed, removed or retyped. The system is the dock's, followed as it
+			// changes (the dock may have none yet).
+			Ref<VFXBlock> vfx_block = ObjectDB::get_instance<VFXBlock>(block);
+			const Callable on_changed = callable_mp(this, &VFXBindingProperty::_block_changed);
+			if (vfx_block.is_valid() && !vfx_block->is_connected(CoreStringName(changed), on_changed)) {
+				vfx_block->connect_changed(on_changed);
+			}
+			VFXEditor *dock = ObjectDB::get_instance<VFXEditor>(vfx_editor);
+			const Callable on_dock_system = callable_mp(this, &VFXBindingProperty::_follow_dock_system);
+			if (dock && !dock->is_connected(SNAME("edited_system_changed"), on_dock_system)) {
+				dock->connect(SNAME("edited_system_changed"), on_dock_system);
+			}
+			_follow_dock_system();
+			_update_binding();
+		} break;
+		case NOTIFICATION_EXIT_TREE: {
+			const Callable on_changed = callable_mp(this, &VFXBindingProperty::_block_changed);
+			Ref<VFXBlock> vfx_block = ObjectDB::get_instance<VFXBlock>(block);
+			if (vfx_block.is_valid() && vfx_block->is_connected(CoreStringName(changed), on_changed)) {
+				vfx_block->disconnect_changed(on_changed);
+			}
+			VFXEditor *dock = ObjectDB::get_instance<VFXEditor>(vfx_editor);
+			const Callable on_dock_system = callable_mp(this, &VFXBindingProperty::_follow_dock_system);
+			if (dock && dock->is_connected(SNAME("edited_system_changed"), on_dock_system)) {
+				dock->disconnect(SNAME("edited_system_changed"), on_dock_system);
+			}
+			// From the system it connected to, whatever the dock edits now.
+			_disconnect_system();
+		} break;
+		case NOTIFICATION_THEME_CHANGED: {
+			bind_button->set_button_icon(get_editor_theme_icon(SNAME("Slot")));
+		} break;
+	}
+}
+
+void VFXBindingProperty::_bind_methods() {
+	ClassDB::bind_method(D_METHOD("get_bind_popup"), &VFXBindingProperty::get_bind_popup);
+	ClassDB::bind_method(D_METHOD("is_bound_shown"), &VFXBindingProperty::is_bound_shown);
+	ClassDB::bind_method(D_METHOD("get_bound_text"), &VFXBindingProperty::get_bound_text);
+	ClassDB::bind_method(D_METHOD("is_revert_shown"), &VFXBindingProperty::is_revert_shown);
+}
+
+VFXBindingProperty::VFXBindingProperty() {
+	hbox = memnew(HBoxContainer);
+	add_child(hbox);
+
+	bound_edit = memnew(LineEdit);
+	bound_edit->set_editable(false);
+	bound_edit->set_h_size_flags(SIZE_EXPAND_FILL);
+	bound_edit->set_accessibility_name(TTRC("Bound Parameter"));
+	bound_edit->hide();
+	hbox->add_child(bound_edit);
+
+	bind_button = memnew(MenuButton);
+	bind_button->set_flat(true);
+	bind_button->set_accessibility_name(TTRC("Bind to Parameter"));
+	bind_button->set_tooltip_text(TTRC("Bind to a system parameter."));
+	bind_button->connect(SNAME("about_to_popup"), callable_mp(this, &VFXBindingProperty::_bind_menu_about_to_popup));
+	bind_button->get_popup()->connect(SceneStringName(id_pressed), callable_mp(this, &VFXBindingProperty::_bind_id_pressed));
+	hbox->add_child(bind_button);
+}
+
+// VFXBlockInspectorPlugin
+
+void VFXBlockInspectorPlugin::set_vfx_editor(Object *p_vfx_editor) {
+	vfx_editor = p_vfx_editor ? p_vfx_editor->get_instance_id() : ObjectID();
+}
+
+bool VFXBlockInspectorPlugin::can_handle(Object *p_object) {
+	// Not while the usual editor of one of its properties is made (that would come back here).
+	return Object::cast_to<VFXBlock>(p_object) != nullptr && p_object != creating_for;
+}
+
+bool VFXBlockInspectorPlugin::parse_property(Object *p_object, const Variant::Type p_type, const String &p_path, const PropertyHint p_hint, const String &p_hint_text, const BitField<PropertyUsageFlags> p_usage, const bool p_wide) {
+	if (!VFXBindingProperty::is_bindable(p_type, p_hint, p_hint_text, p_path)) {
+		return false;
+	}
+	// A vector laid out horizontally (the editor's default) puts its fields side by side: beside
+	// the name and the bind button they would be too narrow to show their values, so they go
+	// under the name, across the Inspector, with the bind button at their end.
+	const bool vector = p_type == Variant::VECTOR2 || p_type == Variant::VECTOR3 || p_type == Variant::VECTOR4;
+	const bool full_width = vector && bool(EDITOR_GET("interface/inspector/horizontal_vector_types_editing"));
+	creating_for = p_object;
+	EditorProperty *editor = EditorInspector::instantiate_property_editor(p_object, p_type, p_path, p_hint, p_hint_text, p_usage, p_wide || full_width);
+	creating_for = nullptr;
+	if (!editor) {
+		return false;
+	}
+	editor->set_object_and_property(p_object, p_path);
+	VFXBindingProperty *property = memnew(VFXBindingProperty);
+	property->setup(p_object, editor, p_type, p_hint_text, vfx_editor, full_width);
+	add_property_editor(p_path, property);
+	return true;
+}

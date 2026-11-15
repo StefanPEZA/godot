@@ -18,7 +18,7 @@
 			A brightness multiplier, [code]1.0[/code] for normal brightness. Values above [code]1.0[/code] are brighter than white, which glow and bloom can use. Negative values are clamped to [code]0.0[/code].
 		</member>
 		<member name="flipbook_fps" type="float" setter="set_flipbook_fps" getter="get_flipbook_fps" default="0.0">
-			The speed of the flipbook, in frames per second. [code]0.0[/code] stretches the whole flipbook over the particle's life, which ends on the last frame whether [member flipbook_loop] is on or not. Otherwise the frame is the seconds the particle has lived times [member flipbook_fps]: the flipbook wraps around if [member flipbook_loop] is [code]true[/code], and stays on the last frame if not. It only matters with more than one frame ([member h_frames] times [member v_frames]).
+			The speed of the flipbook, in frames per second. [code]0.0[/code] stretches the whole flipbook over the particle's life, which ends on the last frame whether [member flipbook_loop] is on or not. Otherwise the frame is the seconds the particle has lived times [member flipbook_fps]: the flipbook wraps around if [member flipbook_loop] is [code]true[/code], and stays on the last frame if not. It only matters with more than one frame ([member h_frames] times [member v_frames]); the Inspector shows it, and [member flipbook_loop], only then.
 		</member>
 		<member name="flipbook_loop" type="bool" setter="set_flipbook_loop" getter="is_flipbook_loop" default="false">
 			If [code]true[/code], a flipbook with a [member flipbook_fps] above [code]0.0[/code] starts again after its last frame. If [code]false[/code] it stays on the last frame.

@@ -39,10 +39,12 @@
 
 using VFXBlockUtils::declare;
 using VFXBlockUtils::float_literal;
+using VFXBlockUtils::hide_unless_bound;
 using VFXBlockUtils::random_between;
 using VFXBlockUtils::random_float;
 using VFXBlockUtils::sample_gradient;
 using VFXBlockUtils::to_emission_space;
+using VFXBlockUtils::unit_vector;
 
 // VFXBlockPositionShape
 
@@ -52,6 +54,7 @@ void VFXBlockPositionShape::set_shape(Shape p_shape) {
 		return;
 	}
 	shape = p_shape;
+	notify_property_list_changed();
 	emit_changed();
 }
 
@@ -124,11 +127,27 @@ void VFXBlockPositionShape::set_surface_only(bool p_surface_only) {
 		return;
 	}
 	surface_only = p_surface_only;
+	notify_property_list_changed();
 	emit_changed();
 }
 
 bool VFXBlockPositionShape::is_surface_only() const {
 	return surface_only;
+}
+
+void VFXBlockPositionShape::_validate_property(PropertyInfo &p_property) const {
+	const bool round = shape == SHAPE_SPHERE || shape == SHAPE_RING;
+	if (p_property.name == "radius") {
+		hide_unless_bound(this, p_property, round || shape == SHAPE_CONE);
+	} else if (p_property.name == "inner_radius") {
+		hide_unless_bound(this, p_property, round && !surface_only);
+	} else if (p_property.name == "extents") {
+		hide_unless_bound(this, p_property, shape == SHAPE_BOX);
+	} else if (p_property.name == "height" || p_property.name == "angle_degrees") {
+		hide_unless_bound(this, p_property, shape == SHAPE_CONE);
+	} else if (p_property.name == "surface_only") {
+		hide_unless_bound(this, p_property, shape != SHAPE_POINT);
+	}
 }
 
 String VFXBlockPositionShape::get_block_name() const {
@@ -150,16 +169,14 @@ void VFXBlockPositionShape::generate(VFXCodeBuilder &p_builder, Stage p_stage) c
 			// Uniform volume: the distance is the cube root of a uniform value between the cubes
 			// of the radii, which makes the density of the ball constant.
 			const String r = declare(p_builder, "float", "radius", "max(" + p_builder.value(this, "radius") + ", 0.0)");
-			const String z = declare(p_builder, "float", "z", random_float(p_builder) + " * 2.0 - 1.0");
-			const String phi = declare(p_builder, "float", "phi", random_float(p_builder) + " * TAU");
-			const String s = declare(p_builder, "float", "s", "sqrt(max(1.0 - " + z + " * " + z + ", 0.0))");
+			const String direction = unit_vector(p_builder);
 			String distance = r;
 			if (!surface_only) {
 				const String inner = declare(p_builder, "float", "inner", "clamp(" + p_builder.value(this, "inner_radius") + ", 0.0, " + r + ")");
 				const String u = random_float(p_builder);
 				distance = declare(p_builder, "float", "dist", "pow(max(mix(" + inner + " * " + inner + " * " + inner + ", " + r + " * " + r + " * " + r + ", " + u + "), 0.0), 1.0 / 3.0)");
 			}
-			offset = "vec3(" + s + " * cos(" + phi + "), " + z + ", " + s + " * sin(" + phi + ")) * " + distance;
+			offset = direction + " * " + distance;
 		} break;
 		case SHAPE_BOX: {
 			const String e = declare(p_builder, "vec3", "extents", "max(" + p_builder.value(this, "extents") + ", vec3(0.0))");
@@ -260,11 +277,20 @@ void VFXBlockVelocity::set_mode(Mode p_mode) {
 		return;
 	}
 	mode = p_mode;
+	notify_property_list_changed();
 	emit_changed();
 }
 
 VFXBlockVelocity::Mode VFXBlockVelocity::get_mode() const {
 	return mode;
+}
+
+void VFXBlockVelocity::_validate_property(PropertyInfo &p_property) const {
+	if (p_property.name == "direction") {
+		hide_unless_bound(this, p_property, mode != MODE_RADIAL);
+	} else if (p_property.name == "spread_degrees") {
+		hide_unless_bound(this, p_property, mode == MODE_CONE);
+	}
 }
 
 void VFXBlockVelocity::set_direction(const Vector3 &p_direction) {
@@ -329,18 +355,23 @@ void VFXBlockVelocity::generate(VFXCodeBuilder &p_builder, Stage p_stage) const 
 	const String u_speed = random_float(p_builder);
 	const String u_a = random_float(p_builder);
 	const String u_b = random_float(p_builder);
-	const String speed = declare(p_builder, "float", "speed", random_between(p_builder.value(this, "speed_min"), p_builder.value(this, "speed_max"), u_speed));
+	const String min_value = p_builder.value(this, "speed_min");
+	const String max_value = p_builder.value(this, "speed_max");
+	const String speed = declare(p_builder, "float", "speed", random_between(min_value, max_value, u_speed));
 
 	if (mode == MODE_RADIAL) {
 		// Away from the emission origin; a uniformly random direction if the particle is on it.
-		const String away = declare(p_builder, "vec3", "away", "TRANSFORM[3].xyz - EMISSION_TRANSFORM[3].xyz");
+		// The offset (made by the Position blocks before this one) is taken back into emitter
+		// space, and the direction is carried out again like that of the other modes, so the
+		// node's scale scales the speed the same way. A basis of scale 0 has no inverse: it leaves
+		// no offset (and makes every velocity 0 anyway).
+		const String basis = declare(p_builder, "mat3", "basis", "mat3(EMISSION_TRANSFORM)");
+		const String determinant = declare(p_builder, "float", "determinant", "determinant(" + basis + ")");
+		const String away = declare(p_builder, "vec3", "away", "abs(" + determinant + ") > 1e-30 ? inverse(" + basis + ") * (TRANSFORM[3].xyz - EMISSION_TRANSFORM[3].xyz) : vec3(0.0)");
 		const String away_length = declare(p_builder, "float", "away_length", "length(" + away + ")");
-		const String z = declare(p_builder, "float", "z", u_a + " * 2.0 - 1.0");
-		const String phi = declare(p_builder, "float", "phi", u_b + " * TAU");
-		const String s = declare(p_builder, "float", "s", "sqrt(max(1.0 - " + z + " * " + z + ", 0.0))");
-		const String dir = declare(p_builder, "vec3", "dir", "vec3(" + s + " * cos(" + phi + "), " + z + ", " + s + " * sin(" + phi + "))");
+		const String dir = declare(p_builder, "vec3", "dir", unit_vector(p_builder, u_a, u_b));
 		p_builder.line("if (" + away_length + " > 0.0001) {\n\t" + dir + " = " + away + " / " + away_length + ";\n}");
-		p_builder.line("VELOCITY = " + dir + " * " + speed + ";");
+		p_builder.line("VELOCITY = " + to_emission_space(dir + " * " + speed) + ";");
 		return;
 	}
 
@@ -425,7 +456,9 @@ uint32_t VFXBlockLifetime::get_supported_stages() const {
 
 void VFXBlockLifetime::generate(VFXCodeBuilder &p_builder, Stage p_stage) const {
 	const String u = random_float(p_builder);
-	String lifetime = "max(" + random_between(p_builder.value(this, "min"), p_builder.value(this, "max"), u) + ", 0.01)";
+	const String min_value = p_builder.value(this, "min");
+	const String max_value = p_builder.value(this, "max");
+	String lifetime = "max(" + random_between(min_value, max_value, u) + ", 0.01)";
 	// The engine recycles a particle when the emitter's lifetime is over, so a longer one would
 	// only be cut short.
 	const VFXEmitter *emitter = p_builder.get_emitter();
@@ -481,7 +514,9 @@ uint32_t VFXBlockSize::get_supported_stages() const {
 
 void VFXBlockSize::generate(VFXCodeBuilder &p_builder, Stage p_stage) const {
 	const String u = random_float(p_builder);
-	p_builder.line(p_builder.attribute("size") + " = " + random_between(p_builder.value(this, "min"), p_builder.value(this, "max"), u) + ";");
+	const String min_value = p_builder.value(this, "min");
+	const String max_value = p_builder.value(this, "max");
+	p_builder.line(p_builder.attribute("size") + " = " + random_between(min_value, max_value, u) + ";");
 }
 
 void VFXBlockSize::_bind_methods() {
@@ -516,6 +551,7 @@ void VFXBlockColor::set_gradient(const Ref<Gradient> &p_gradient) {
 	if (gradient == p_gradient) {
 		return;
 	}
+	const bool had_gradient = gradient.is_valid();
 	if (gradient.is_valid()) {
 		gradient->disconnect_changed(callable_mp(this, &VFXBlockColor::_gradient_changed));
 	}
@@ -525,7 +561,18 @@ void VFXBlockColor::set_gradient(const Ref<Gradient> &p_gradient) {
 	}
 	// The texture follows later edits of the gradient on its own.
 	gradient_texture->set_gradient(gradient);
+	if (gradient.is_valid() != had_gradient) {
+		// `color` is shown only without a gradient.
+		notify_property_list_changed();
+	}
 	emit_changed();
+}
+
+void VFXBlockColor::_validate_property(PropertyInfo &p_property) const {
+	if (p_property.name == "color") {
+		// A gradient (or a bound one) replaces the colour.
+		hide_unless_bound(this, p_property, gradient.is_null() && get_binding("gradient") == StringName());
+	}
 }
 
 Ref<Gradient> VFXBlockColor::get_gradient() const {
@@ -566,7 +613,7 @@ void VFXBlockColor::_bind_methods() {
 }
 
 VFXBlockColor::VFXBlockColor() {
-	gradient_texture.instantiate();
+	gradient_texture = VFXBlockUtils::make_gradient_texture();
 }
 
 // VFXBlockRotation
@@ -631,8 +678,12 @@ void VFXBlockRotation::generate(VFXCodeBuilder &p_builder, Stage p_stage) const 
 	p_builder.declare_attribute("angular_velocity", Variant::FLOAT);
 	const String u_angle = random_float(p_builder);
 	const String u_velocity = random_float(p_builder);
-	p_builder.line(p_builder.attribute("angle") + " = radians(" + random_between(p_builder.value(this, "angle_min_degrees"), p_builder.value(this, "angle_max_degrees"), u_angle) + ");");
-	p_builder.line(p_builder.attribute("angular_velocity") + " = radians(" + random_between(p_builder.value(this, "angular_velocity_min_degrees"), p_builder.value(this, "angular_velocity_max_degrees"), u_velocity) + ");");
+	const String angle_min = p_builder.value(this, "angle_min_degrees");
+	const String angle_max = p_builder.value(this, "angle_max_degrees");
+	p_builder.line(p_builder.attribute("angle") + " = radians(" + random_between(angle_min, angle_max, u_angle) + ");");
+	const String velocity_min = p_builder.value(this, "angular_velocity_min_degrees");
+	const String velocity_max = p_builder.value(this, "angular_velocity_max_degrees");
+	p_builder.line(p_builder.attribute("angular_velocity") + " = radians(" + random_between(velocity_min, velocity_max, u_velocity) + ");");
 }
 
 void VFXBlockRotation::_bind_methods() {

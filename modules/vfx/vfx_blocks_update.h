@@ -112,7 +112,8 @@ public:
 
 // Accelerates the particle towards `target` (a point in emitter space) at `strength` m/s^2,
 // easing to zero in the last 0.0001 units. Particles closer than `kill_radius` (when above 0)
-// are deactivated; that is not a natural death, so no on-death event fires for them.
+// are deactivated; that is not a natural death, so no on-death event fires for them (the
+// compiler's death branch only takes particles that are still ACTIVE).
 class VFXBlockAttract : public VFXBlock {
 	GDCLASS(VFXBlockAttract, VFXBlock);
 
@@ -227,7 +228,7 @@ public:
 // slow to bounce slides instead. Slide: removes the normal component. Both lose `friction`
 // of the tangential velocity per hit. Kill: deactivates the particle; an on-collision event
 // of the emitter still fires, because the compiler writes it after the update blocks and
-// independently of ACTIVE.
+// independently of ACTIVE, while an on-death event does not (the death branch requires ACTIVE).
 class VFXBlockCollide : public VFXBlock {
 	GDCLASS(VFXBlockCollide, VFXBlock);
 
@@ -245,6 +246,7 @@ private:
 
 protected:
 	static void _bind_methods();
+	void _validate_property(PropertyInfo &p_property) const;
 
 public:
 	void set_response(Response p_response);

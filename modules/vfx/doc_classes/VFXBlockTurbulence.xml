@@ -5,7 +5,7 @@
 	</brief_description>
 	<description>
 		Accelerates each particle by a smooth noise field. The field is three samples of value noise, one per axis, read at the particle's position times [member frequency] and drifting with time at [member scroll_speed]. Each frame the noise times [member strength] times the frame time is added to the velocity. Nearby particles get similar pushes, which gives the swirling motion of smoke and fire.
-		The field is a function of position and time, not of random numbers.
+		The field is a function of position and time, not of random numbers. The time is the shader's [code]TIME[/code], which wraps back to [code]0.0[/code] after [member ProjectSettings.rendering/limits/time/time_rollover_secs] (an hour by default): at that moment a field with a [member scroll_speed] other than [code]0.0[/code] jumps to another pattern, once.
 	</description>
 	<tutorials>
 	</tutorials>

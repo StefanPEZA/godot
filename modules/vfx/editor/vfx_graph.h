@@ -49,11 +49,16 @@ EditorUndoRedoManager *vfx_begin_action(const String &p_name, Object *p_system, 
 // The effect graph: one column per emitter of four GraphNodes (Spawn, Initialize, Update,
 // Output), joined top to bottom by flow arrows drawn by the graph itself (they are not
 // GraphEdit connections, so they cannot be edited). Event links are GraphEdit connections from
-// an emitter's Update node (output port) to another emitter's Spawn node (input port).
+// an emitter's Update node (output port) to another emitter's Spawn node (input port). A link
+// grabbed at its Spawn port and dropped on another Spawn port moves in one undo action; dropped
+// anywhere else, it is disconnected (one action). While a block row is dragged, a line on the row
+// it hovers shows where the block will land.
 //
 // Each context node lists the errors of its emitter that belong to it (validation and compile
-// errors, see get_emitter_errors()) in a red label at its bottom, and the emitter's name, the
-// title of the column, turns red.
+// errors, placed by what VFXSystem::get_emitter_error_entries() says they are about: blocks, the
+// output, else the emitter on its Spawn node) in a red label at its bottom; the row of a block
+// with errors turns red and lists them in its tooltip; and the emitter's name, the title of the
+// column, turns red.
 //
 // The graph only reads the system: every edit is one EditorUndoRedoManager action, and the
 // graph is rebuilt (deferred, once per frame) when the system emits `changed` and something it
@@ -86,6 +91,17 @@ private:
 		Vector2 offsets[CONTEXT_MAX]; // Of each node from the scaled origin, set by the layout.
 		Label *name_label = nullptr;
 		Label *error_labels[CONTEXT_MAX] = {}; // Null where the node has no error.
+		// Moved by a drag (or set_emitter_position()) and not committed yet.
+		bool dragged = false;
+	};
+
+	// Where a dragged block row would land: a line on the top or bottom edge of the hovered row.
+	struct DropMarker {
+		ObjectID row;
+		bool after = false;
+		int column = -1;
+		int stage = 0;
+		int gap = -1; // The index in the list the block would move to, before removing it.
 	};
 
 	struct BlockType {
@@ -102,6 +118,10 @@ private:
 	struct BlockButton {
 		ObjectID block;
 		Button *button = nullptr;
+		int column = -1;
+		VFXBlock::Stage stage = VFXBlock::STAGE_INIT;
+		int index = -1;
+		PackedStringArray errors; // The errors about the block.
 	};
 
 	Ref<VFXSystem> system;
@@ -125,6 +145,11 @@ private:
 	// Set while the graph changes its own nodes (rebuild, layout, restoring the selection), so
 	// the signals that causes are not taken as user input.
 	bool updating = false;
+	// The emitter whose link was grabbed at its Spawn port: disconnected when the drag ends,
+	// unless it lands on a Spawn port (then one action moves the link).
+	ObjectID pending_disconnect;
+	bool connection_dragging = false;
+	DropMarker drop_marker;
 
 	void _system_changed();
 	void _queue_rebuild(bool p_forced);
@@ -137,9 +162,7 @@ private:
 	void _add_block_rows(GraphNode *p_node, int p_column, VFXBlock::Stage p_stage);
 	// Filled when the menu first opens, not on every rebuild.
 	void _fill_add_block_menu(PopupMenu *p_popup, int p_stage);
-	// The contexts (bits of 1 << Context) an error message of the emitter belongs to.
-	uint32_t _get_error_contexts(const Ref<VFXEmitter> &p_emitter, const String &p_error) const;
-	void _add_errors(int p_column, const PackedStringArray &p_errors);
+	void _add_errors(int p_column, const LocalVector<VFXCompileError> &p_errors);
 	void _apply_initial_scroll();
 	void _queue_layout();
 	void _layout();
@@ -166,15 +189,26 @@ private:
 	void _node_deselected(Node *p_node);
 	void _connection_request(const StringName &p_from, int p_from_port, const StringName &p_to, int p_to_port);
 	void _disconnection_request(const StringName &p_from, int p_from_port, const StringName &p_to, int p_to_port);
+	void _connection_drag_started(const StringName &p_from, int p_from_port, bool p_is_output);
+	void _connection_drag_ended();
+	void _flush_pending_disconnect();
+	void _flush_pending_disconnect_if_idle();
+	// connect_event() under the given action name; false if nothing changed (no action).
+	bool _connect_event(int p_source, int p_target, const String &p_action);
 
 	void _block_pressed(int p_column, int p_stage, int p_index);
 	void _block_toggled(bool p_pressed, int p_column, int p_stage, int p_index);
 	void _block_remove_pressed(int p_column, int p_stage, int p_index);
 	void _add_block_id_pressed(int p_id, int p_column, int p_stage);
-	void _output_type_selected(int p_index, int p_column);
+	void _output_type_selected(int p_index, ObjectID p_emitter);
 	Variant _block_get_drag_data(const Point2 &p_pos, int p_column, int p_stage, int p_index, Control *p_row);
-	bool _block_can_drop_data(const Point2 &p_pos, const Variant &p_data, int p_column, int p_stage, int p_index, Control *p_row) const;
+	bool _accepts_block_drop(const Variant &p_data, int p_column, int p_stage) const;
+	bool _block_can_drop_data(const Point2 &p_pos, const Variant &p_data, int p_column, int p_stage, int p_index, Control *p_row);
 	void _block_drop_data(const Point2 &p_pos, const Variant &p_data, int p_column, int p_stage, int p_index, Control *p_row);
+	// Over the graph or a node but not a row: clears the drop line, takes nothing.
+	bool _outside_rows_can_drop_data(const Point2 &p_pos, const Variant &p_data);
+	void _clear_drop_marker();
+	void _draw_drop_marker(Control *p_row);
 
 protected:
 	void _notification(int p_what);
@@ -227,6 +261,11 @@ public:
 	PackedStringArray get_block_classes(int p_stage);
 	// The text of the error label at the bottom of a context node, or "" if it has none.
 	String get_error_text(int p_emitter, int p_context) const;
+	// The errors shown on a block's row, or "" if it has none.
+	String get_block_error_text(int p_emitter, int p_stage, int p_index) const;
+	// While a block row is dragged over a place it would move to: {emitter, stage, gap} (the
+	// index the line is drawn before); else empty.
+	Dictionary get_block_drop_marker() const;
 	// Whether the column title (the emitter's name) shows that the emitter has errors.
 	bool has_error_title(int p_emitter) const;
 	// Rebuilds the graph, deferred, even if nothing it shows seems to have changed.

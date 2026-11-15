@@ -14,7 +14,8 @@
 			For [constant RESPONSE_BOUNCE]: how much of the velocity into the collider is given back, from [code]0.0[/code] (none) to [code]1.0[/code] (all); values are clamped to that range. An impact that is too slow to bounce (the speed into the collider is below [code]2 / (1 + bounce)[/code] metres per second) makes the particle slide instead, so a particle at rest does not jitter.
 		</member>
 		<member name="friction" type="float" setter="set_friction" getter="get_friction" default="0.1">
-			The fraction of the velocity along the surface that is lost at each collision, from [code]0.0[/code] to [code]1.0[/code]; values are clamped to that range. It is used by [constant RESPONSE_BOUNCE] and [constant RESPONSE_SLIDE].
+			The fraction of the velocity along the surface that is lost at each collision, from [code]0.0[/code] to [code]1.0[/code]; values are clamped to that range. It is used by [constant RESPONSE_BOUNCE] and [constant RESPONSE_SLIDE] (the Inspector hides it for [constant RESPONSE_KILL], and [member bounce] for every response but [constant RESPONSE_BOUNCE]).
+			It is applied on every frame in which the particle touches a collider, not once per contact, and does not depend on the frame time: a particle that slides along a collider loses this fraction of its speed along the surface each frame, so it slows faster at a higher frame rate.
 		</member>
 		<member name="response" type="int" setter="set_response" getter="get_response" enum="VFXBlockCollide.Response" default="0">
 			What happens to a particle that collides, see [enum Response].
@@ -28,7 +29,7 @@
 			The particle is pushed out of the collider and the velocity component into it is removed, so it slides along the surface; [member friction] slows it.
 		</constant>
 		<constant name="RESPONSE_KILL" value="2" enum="Response">
-			The particle is deactivated. An on-collision event still fires, on the frame of the contact.
+			The particle is deactivated. An on-collision event still fires, on the frame of the contact; an on-death event does not, as the particle did not die of age.
 		</constant>
 	</constants>
 </class>

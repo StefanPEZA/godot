@@ -30,6 +30,8 @@
 
 #include "vfx_instance_3d.h"
 
+#include "vfx_block_utils.h"
+
 #include "core/config/engine.h"
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
@@ -137,6 +139,10 @@ bool has_parameter(const LocalVector<VFXSystem::UsedParameter> &p_parameters, co
 
 } // namespace
 
+#ifdef TOOLS_ENABLED
+void (*VFXInstance3D::overrides_pruned_callback)(VFXInstance3D *p_instance) = nullptr;
+#endif
+
 // Following the system.
 
 void VFXInstance3D::set_system(const Ref<VFXSystem> &p_system) {
@@ -169,6 +175,8 @@ void VFXInstance3D::set_system(const Ref<VFXSystem> &p_system) {
 	if (finish) {
 		emit_signal(SNAME("finished"));
 	}
+	// After `finished`: a listener reads the system the instance has now.
+	emit_signal(SNAME("system_changed"));
 }
 
 Ref<VFXSystem> VFXInstance3D::get_system() const {
@@ -176,9 +184,11 @@ Ref<VFXSystem> VFXInstance3D::get_system() const {
 }
 
 void VFXInstance3D::_system_changed() {
+	const bool was_updating = updating_nodes;
+	updating_nodes = true;
 	_prune_overrides();
 	_sync_emitters();
-	for (uint32_t i = 0; i < emitter_nodes.size(); i++) {
+	for (int i = 0; i < _node_count(); i++) {
 		_configure_emitter_node(i, emitter_nodes[i]);
 		_update_sub_emitter(i);
 	}
@@ -188,24 +198,66 @@ void VFXInstance3D::_system_changed() {
 	// Bursts already behind the clock do not fire; those ahead fire when it gets there.
 	_update_emission();
 	_update_processing();
+	updating_nodes = was_updating;
+	_flush_shaders_changed();
 }
 
 void VFXInstance3D::_shaders_changed() {
+	// Asking the system for a shader can compile it, which announces the change at once: from
+	// inside this instance's own work on its nodes, the refresh waits until that work is done.
+	shaders_changed_pending = true;
+	_flush_shaders_changed();
+}
+
+void VFXInstance3D::_flush_shaders_changed() {
+	if (system.is_null()) {
+		shaders_changed_pending = false;
+		return;
+	}
+	if (updating_nodes) {
+		return;
+	}
+	updating_nodes = true;
+	while (shaders_changed_pending) {
+		shaders_changed_pending = false;
+		_refresh_shaders();
+	}
+	updating_nodes = false;
+}
+
+void VFXInstance3D::_refresh_shaders() {
+	// Asking for a shader can compile it and announce it at once, and a listener may then give
+	// this instance another system or change the emitter list. This instance has then rebuilt and
+	// refreshed its nodes for that already (in _system_changed()), and what is done here stops.
+	// The system is held, so it outlives its methods on the stack.
+	const Ref<VFXSystem> source = system;
+	auto overtaken = [&](int p_index) {
+		return system != source || p_index >= _node_count() || emitter_nodes[p_index].emitter != source->get_emitter(p_index)->get_instance_id();
+	};
 	_sync_emitters();
-	for (uint32_t i = 0; i < emitter_nodes.size(); i++) {
+	for (int i = 0; i < _node_count(); i++) {
+		if (overtaken(i)) {
+			return;
+		}
+		const Ref<Shader> shader = source->get_emitter_shader(i);
+		if (overtaken(i)) {
+			return;
+		}
+		const LocalVector<VFXSystem::UsedParameter> parameters = source->get_emitter_parameter_snapshot(i);
+		if (overtaken(i)) {
+			return;
+		}
 		EmitterNode &entry = emitter_nodes[i];
-		const Ref<Shader> shader = system->get_emitter_shader(i);
 		if (entry.material->get_shader() != shader) {
 			entry.material->set_shader(shader);
 		}
-		const LocalVector<VFXSystem::UsedParameter> parameters = system->get_emitter_parameter_snapshot(i);
 		for (const VFXSystem::UsedParameter &parameter : parameters) {
 			_write_parameter(entry, parameter, !has_parameter(entry.parameters, parameter.name));
 		}
 		entry.parameters = parameters;
 	}
 	// An emitter that got its first shader starts spawning, and can now be an event target.
-	for (uint32_t i = 0; i < emitter_nodes.size(); i++) {
+	for (int i = 0; i < _node_count(); i++) {
 		_configure_emitter_node(i, emitter_nodes[i]);
 		_update_sub_emitter(i);
 	}
@@ -215,10 +267,15 @@ void VFXInstance3D::_shaders_changed() {
 
 bool VFXInstance3D::_has_shader(const EmitterNode &p_entry) {
 	// Without one the renderer would run its default particle shader: white quads at the origin.
-	return p_entry.material->get_shader().is_valid();
+	return p_entry.material.is_valid() && p_entry.material->get_shader().is_valid();
+}
+
+int VFXInstance3D::_node_count() const {
+	return system.is_valid() ? MIN(int(emitter_nodes.size()), system->get_emitter_count()) : 0;
 }
 
 void VFXInstance3D::_sync_emitters() {
+	const Ref<VFXSystem> building = system;
 	const int count = system.is_valid() ? system->get_emitter_count() : 0;
 	bool same = int(emitter_nodes.size()) == count;
 	for (int i = 0; same && i < count; i++) {
@@ -228,24 +285,39 @@ void VFXInstance3D::_sync_emitters() {
 		return;
 	}
 
+	// The new list is built aside and the member stays empty meanwhile: building a node asks the
+	// system for its shader, which can compile it and announce it at once, and a listener (a
+	// script, say) may call this instance back. It must never find a half-built list.
 	LocalVector<EmitterNode> old_nodes = std::move(emitter_nodes);
 	emitter_nodes.clear();
-	emitter_nodes.resize(count);
+	LocalVector<EmitterNode> nodes;
+	nodes.resize(count);
+	// A listener replaced the system or changed its emitter list, and this instance has rebuilt
+	// its nodes for that already: what is built here is out of date.
+	auto overtaken = [&](int p_index) {
+		return system != building || !emitter_nodes.is_empty() || system->get_emitter_count() != count || system->get_emitter(p_index)->get_instance_id() != nodes[p_index].emitter;
+	};
 	for (int i = 0; i < count; i++) {
 		const ObjectID emitter = system->get_emitter(i)->get_instance_id();
 		bool kept = false;
 		for (EmitterNode &old : old_nodes) {
 			if (old.node && old.emitter == emitter) {
-				emitter_nodes[i] = old;
+				nodes[i] = old;
 				old.node = nullptr;
 				kept = true;
 				break;
 			}
 		}
 		if (!kept) {
-			emitter_nodes[i] = _create_emitter_node(i);
+			nodes[i] = _create_emitter_node(i);
+			if (overtaken(i)) {
+				_free_emitter_nodes(nodes);
+				_free_emitter_nodes(old_nodes);
+				return;
+			}
 		}
 	}
+	emitter_nodes = std::move(nodes);
 	// Point every source at its new target before the old targets go, so no link dangles.
 	for (int i = 0; i < count; i++) {
 		_update_sub_emitter(i);
@@ -262,7 +334,10 @@ void VFXInstance3D::_free_emitter_nodes(const LocalVector<EmitterNode> &p_nodes)
 	}
 	for (const EmitterNode &entry : p_nodes) {
 		if (entry.node) {
-			remove_child(entry.node);
+			// A node whose building was cut short was never added.
+			if (entry.node->get_parent() == this) {
+				remove_child(entry.node);
+			}
 			memdelete(entry.node);
 		}
 	}
@@ -287,10 +362,22 @@ VFXInstance3D::EmitterNode VFXInstance3D::_create_emitter_node(int p_index) {
 	entry.node->set_draw_passes(1);
 
 	// Asking for the shader compiles it if needed: when the system is set (at scene load), not at
-	// the first play.
+	// the first play. It can also announce the shader to listeners, which may replace the system
+	// or change its emitter list; the node is then left unfinished (and out of the tree) for
+	// _sync_emitters() to free.
+	const Ref<VFXSystem> source = system;
+	auto overtaken = [&]() {
+		return system != source || p_index >= source->get_emitter_count() || source->get_emitter(p_index)->get_instance_id() != entry.emitter;
+	};
 	entry.material.instantiate();
-	entry.material->set_shader(system->get_emitter_shader(p_index));
-	entry.parameters = system->get_emitter_parameter_snapshot(p_index);
+	entry.material->set_shader(source->get_emitter_shader(p_index));
+	if (overtaken()) {
+		return entry;
+	}
+	entry.parameters = source->get_emitter_parameter_snapshot(p_index);
+	if (overtaken()) {
+		return entry;
+	}
 	for (const VFXSystem::UsedParameter &parameter : entry.parameters) {
 		_write_parameter(entry, parameter, true);
 	}
@@ -396,7 +483,10 @@ void VFXInstance3D::_configure_emitter_node(int p_index, EmitterNode &p_entry) {
 }
 
 bool VFXInstance3D::_is_event_link_valid(int p_index) const {
-	const int count = system->get_emitter_count();
+	const int count = _node_count();
+	if (p_index < 0 || p_index >= count) {
+		return false;
+	}
 	const int target = system->get_emitter(p_index)->get_event_target();
 	if (target < 0 || target >= count || target == p_index) {
 		return false;
@@ -404,8 +494,17 @@ bool VFXInstance3D::_is_event_link_valid(int p_index) const {
 	if (system->get_emitter(target)->get_spawn_mode() != VFXEmitter::SPAWN_EVENT) {
 		return false;
 	}
+	// A disabled emitter takes no part in the effect: a disabled source's live particles spawn
+	// nothing more, and a disabled target is never spawned in.
+	if (!system->get_emitter(p_index)->is_enabled() || !system->get_emitter(target)->is_enabled()) {
+		return false;
+	}
 	// A target that never compiled would draw the events with the renderer's default shader.
 	if (!_has_shader(emitter_nodes[target])) {
+		return false;
+	}
+	// Both ends may hold good shaders from before the cycle was made.
+	if (system->is_in_event_cycle(p_index)) {
 		return false;
 	}
 	// One source per target, as validation demands.
@@ -418,6 +517,9 @@ bool VFXInstance3D::_is_event_link_valid(int p_index) const {
 }
 
 void VFXInstance3D::_update_sub_emitter(int p_index) {
+	if (p_index < 0 || p_index >= int(emitter_nodes.size()) || !emitter_nodes[p_index].node) {
+		return;
+	}
 	EmitterNode &entry = emitter_nodes[p_index];
 	NodePath path;
 	if (_is_event_link_valid(p_index)) {
@@ -460,6 +562,9 @@ void VFXInstance3D::_write_parameter_everywhere(const StringName &p_name) {
 		return;
 	}
 	for (EmitterNode &entry : emitter_nodes) {
+		if (entry.material.is_null()) {
+			continue;
+		}
 		for (const VFXSystem::UsedParameter &parameter : entry.parameters) {
 			if (parameter.name == p_name) {
 				_write_parameter(entry, parameter, false);
@@ -485,9 +590,7 @@ Variant VFXInstance3D::_parameter_texture(const StringName &p_name, VFXSystem::P
 			curve_texture->set_texture_mode(CurveTexture::TEXTURE_MODE_RED);
 			texture = curve_texture;
 		} else {
-			Ref<GradientTexture1D> gradient_texture;
-			gradient_texture.instantiate();
-			texture = gradient_texture;
+			texture = VFXBlockUtils::make_gradient_texture();
 		}
 		// The texture of a parameter that is gone does not replace that of a live one.
 		if (p_live || !slot) {
@@ -517,16 +620,35 @@ void VFXInstance3D::_prune_overrides() {
 		return;
 	}
 	LocalVector<StringName> stale;
-	for (const KeyValue<StringName, Variant> &entry : overrides) {
+	bool converted = false;
+	for (KeyValue<StringName, Variant> &entry : overrides) {
 		const int index = system->find_parameter(entry.key);
 		Variant value;
 		if (index == -1 || !coerce_parameter_value(system->get_parameter_type(index), entry.value, value)) {
 			stale.push_back(entry.key);
+			continue;
+		}
+		if (value.get_type() == entry.value.get_type()) {
+			continue;
+		}
+		// The parameter was retyped: the override becomes a value of the new type, which is what
+		// its uniform takes. Converted to the default, it is no override, as in set_parameter().
+		const VFXSystem::ParameterType type = system->get_parameter_type(index);
+		if (value == coerced_default(type, system->get_parameter_default(index))) {
+			stale.push_back(entry.key);
+		} else {
+			entry.value = value;
+			converted = true;
 		}
 	}
 	for (const StringName &name : stale) {
 		overrides.erase(name);
 	}
+#ifdef TOOLS_ENABLED
+	if ((converted || !stale.is_empty()) && overrides_pruned_callback) {
+		overrides_pruned_callback(this);
+	}
+#endif
 }
 
 void VFXInstance3D::_prune_parameter_textures() {
@@ -863,9 +985,12 @@ void VFXInstance3D::_fire_bursts(double p_from, double p_to, bool p_cycle_start)
 	if (system.is_null()) {
 		return;
 	}
-	for (uint32_t i = 0; i < emitter_nodes.size(); i++) {
+	for (int i = 0; i < _node_count(); i++) {
 		const Ref<VFXEmitter> emitter = system->get_emitter(i);
 		EmitterNode &entry = emitter_nodes[i];
+		if (!entry.node) {
+			continue;
+		}
 		// The bursts of an emitter that never compiled pass unfired.
 		if (!emitter->is_enabled() || emitter->get_spawn_mode() != VFXEmitter::SPAWN_BURST || !_has_shader(entry)) {
 			continue;
@@ -906,13 +1031,16 @@ void VFXInstance3D::_update_emission() {
 	if (system.is_null()) {
 		return;
 	}
-	for (uint32_t i = 0; i < emitter_nodes.size(); i++) {
+	for (int i = 0; i < _node_count(); i++) {
+		GPUParticles3D *node = emitter_nodes[i].node;
+		if (!node) {
+			continue;
+		}
 		const Ref<VFXEmitter> emitter = system->get_emitter(i);
 		bool active = playing && emitter->is_enabled() && emitter->get_spawn_mode() == VFXEmitter::SPAWN_RATE && _has_shader(emitter_nodes[i]);
 		if (active) {
 			active = time >= emitter->get_start_delay() && time < _emitter_end(emitter.ptr());
 		}
-		GPUParticles3D *node = emitter_nodes[i].node;
 		if (node->is_emitting() != active) {
 			node->set_emitting(active);
 		}
@@ -941,7 +1069,7 @@ VFXInstance3D::EndlessOutlook VFXInstance3D::_get_endless_outlook() const {
 	if (system.is_null()) {
 		return outlook;
 	}
-	for (uint32_t i = 0; i < emitter_nodes.size(); i++) {
+	for (int i = 0; i < _node_count(); i++) {
 		const Ref<VFXEmitter> emitter = system->get_emitter(i);
 		if (!emitter->is_enabled()) {
 			continue;
@@ -996,6 +1124,9 @@ void VFXInstance3D::_update_processing() {
 
 void VFXInstance3D::_kill_particles() {
 	for (const EmitterNode &entry : emitter_nodes) {
+		if (!entry.node) {
+			continue;
+		}
 		// restart() turns emission on; it goes off again before the renderer sees it, so Burst
 		// and Event nodes never emit a frame of continuous particles.
 		entry.node->restart();
@@ -1020,7 +1151,7 @@ bool VFXInstance3D::is_autoplay() const {
 
 void VFXInstance3D::set_seed(uint32_t p_seed) {
 	seed = p_seed;
-	for (uint32_t i = 0; i < emitter_nodes.size(); i++) {
+	for (int i = 0; i < _node_count(); i++) {
 		_configure_emitter_node(i, emitter_nodes[i]);
 	}
 }
@@ -1032,7 +1163,9 @@ uint32_t VFXInstance3D::get_seed() const {
 void VFXInstance3D::set_speed_scale(double p_speed_scale) {
 	speed_scale = p_speed_scale;
 	for (const EmitterNode &entry : emitter_nodes) {
-		entry.node->set_speed_scale(speed_scale);
+		if (entry.node) {
+			entry.node->set_speed_scale(speed_scale);
+		}
 	}
 }
 
@@ -1043,7 +1176,9 @@ double VFXInstance3D::get_speed_scale() const {
 void VFXInstance3D::set_visibility_aabb(const AABB &p_aabb) {
 	visibility_aabb = p_aabb;
 	for (const EmitterNode &entry : emitter_nodes) {
-		entry.node->set_visibility_aabb(visibility_aabb);
+		if (entry.node) {
+			entry.node->set_visibility_aabb(visibility_aabb);
+		}
 	}
 }
 
@@ -1080,6 +1215,7 @@ void VFXInstance3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_time"), &VFXInstance3D::get_time);
 
 	ADD_SIGNAL(MethodInfo("finished"));
+	ADD_SIGNAL(MethodInfo("system_changed"));
 
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "system", PROPERTY_HINT_RESOURCE_TYPE, "VFXSystem"), "set_system", "get_system");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "autoplay"), "set_autoplay", "is_autoplay");

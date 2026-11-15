@@ -179,7 +179,9 @@ uint32_t VFXBlockTurbulence::get_supported_stages() const {
 void VFXBlockTurbulence::generate(VFXCodeBuilder &p_builder, Stage p_stage) const {
 	p_builder.add_function("vfx_noise", NOISE_FUNCTIONS);
 	// The field drifts along a fixed diagonal so it does not slide along a lattice axis.
-	const String field = declare(p_builder, "vec3", "field", p_builder.attribute("position") + " * " + p_builder.value(this, "frequency") + " + vec3(1.0, 0.7, 0.4) * (TIME * " + p_builder.value(this, "scroll_speed") + ")");
+	const String frequency_value = p_builder.value(this, "frequency");
+	const String scroll_value = p_builder.value(this, "scroll_speed");
+	const String field = declare(p_builder, "vec3", "field", p_builder.attribute("position") + " * " + frequency_value + " + vec3(1.0, 0.7, 0.4) * (TIME * " + scroll_value + ")");
 	const String noise = declare(p_builder, "vec3", "noise", "vec3(vfx_noise(" + field + "), vfx_noise(" + field + " + vec3(31.416, 47.853, 12.793)), vfx_noise(" + field + " + vec3(93.17, 17.4, 61.3)))");
 	p_builder.line(p_builder.attribute("velocity") + " += " + noise + " * " + p_builder.value(this, "strength") + " * DELTA;");
 }
@@ -328,7 +330,7 @@ void VFXBlockColorOverLife::_bind_methods() {
 }
 
 VFXBlockColorOverLife::VFXBlockColorOverLife() {
-	gradient_texture.instantiate();
+	gradient_texture = VFXBlockUtils::make_gradient_texture();
 }
 
 // VFXBlockSizeOverLife
@@ -462,11 +464,20 @@ void VFXBlockCollide::set_response(Response p_response) {
 		return;
 	}
 	response = p_response;
+	notify_property_list_changed();
 	emit_changed();
 }
 
 VFXBlockCollide::Response VFXBlockCollide::get_response() const {
 	return response;
+}
+
+void VFXBlockCollide::_validate_property(PropertyInfo &p_property) const {
+	if (p_property.name == "bounce") {
+		VFXBlockUtils::hide_unless_bound(this, p_property, response == RESPONSE_BOUNCE);
+	} else if (p_property.name == "friction") {
+		VFXBlockUtils::hide_unless_bound(this, p_property, response != RESPONSE_KILL);
+	}
 }
 
 void VFXBlockCollide::set_bounce(double p_bounce) {

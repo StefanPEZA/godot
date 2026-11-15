@@ -34,6 +34,7 @@
 #include "vfx_emitter.h"
 
 #include "core/object/object_id.h"
+#include "core/os/mutex.h"
 #include "core/string/string_name.h"
 #include "core/templates/hash_map.h"
 #include "core/templates/vector.h"
@@ -44,11 +45,13 @@
 // settings; a system saves as one `.tres`. Forwards the `changed` signal of its emitters, so one
 // edit emits it once.
 //
-// It also caches one particle Shader per emitter, shared by every instance. Any `changed` marks
-// the cached shaders dirty and queues one deferred recompile of every emitter that is out of date
-// or was never compiled, so a loaded system has its shaders before it first plays; a successful
-// compile updates the same Shader object in place and emits `shaders_changed`, a failed one
-// keeps the last good code.
+// It also caches one particle Shader per emitter, shared by every instance. A `changed` marks
+// cached shaders dirty (only the emitter's own when the edit is inside one emitter and leaves the
+// event links as they were, else all of them) and queues one deferred recompile of every emitter
+// that is out of date or was never compiled, so a loaded system has its shaders before it first
+// plays; a successful compile updates the same Shader object in place and emits
+// `shaders_changed`, a failed one keeps the last good code. The cache can be read from any thread
+// (see `cache_mutex` for what is emitted under its lock).
 class VFXSystem : public Resource {
 	GDCLASS(VFXSystem, Resource);
 
@@ -92,24 +95,54 @@ private:
 		VFXCompileResult result; // Of the last good compile.
 		LocalVector<UsedParameter> parameters; // Of the last good compile, in parameter order.
 		PackedStringArray errors; // Of the latest compile.
+		LocalVector<VFXCompileError> error_entries; // The same, with their sources.
 		bool dirty = true;
 	};
 	// Keyed by emitter, not index, so moving or removing emitters never hands one emitter's
 	// shader to another. An emitter has an entry once it has been compiled (at the deferred
 	// recompile, or earlier when its shader is asked for).
 	HashMap<ObjectID, EmitterShader> shader_cache;
+	struct EventLink {
+		int target = -1;
+		VFXEmitter::SpawnMode spawn_mode = VFXEmitter::SPAWN_RATE;
+	};
+	// The event target and spawn mode of every emitter as of the latest `changed`. The validation
+	// of every emitter depends on all of them: an edit of one emitter that changes its own marks
+	// every emitter dirty.
+	HashMap<ObjectID, EventLink> event_links;
 	bool recompile_queued = false;
-	// A lazy compile changed a shader: announce it at the queued recompile.
+	// A lazy compile off the main thread changed a shader: announce it at the queued recompile.
 	bool shaders_changed_pending = false;
+	// Guards the cache and the flags above, so instances on several threads (scenes instantiated
+	// on worker threads) can share the system. Recursive. The system's own signals (`changed`,
+	// `shaders_changed`) are emitted after it is released. A compile gives the cached Shader its
+	// code and then its default textures while holding it, so the Shader's `changed` is emitted
+	// under it: a listener of a cached Shader may read the system (its getters) on the same thread,
+	// but must not edit it (that would emit the system's own signals under the lock; a compile
+	// whose emitter it removes stops there) nor block waiting on another thread (which may be
+	// waiting for this lock).
+	mutable Mutex cache_mutex;
+	// Set while an emitter's `changed` is forwarded: the edit is inside that emitter, which is
+	// already marked dirty.
+	bool emitter_change = false;
 
 	void _changed();
+	// Marks one emitter dirty, or every emitter if its event link or spawn mode changed.
+	void _mark_emitter_dirty(ObjectID p_emitter);
+	void _mark_all_dirty();
 	void _prune_shader_cache();
 	// Compiles the emitter into its cache entry. Returns whether its shader changed.
 	bool _compile_emitter(int p_index);
-	// The emitter's up-to-date cache entry, compiling it if needed.
-	EmitterShader *_get_compiled(int p_index);
+	// The emitter's up-to-date cache entry, compiling it if needed. `r_announce` is set if that
+	// changed a shader that instances may already hold. Called with `cache_mutex` held.
+	EmitterShader *_get_compiled(int p_index, bool &r_announce);
+	// Emits `shaders_changed` for a lazy compile, at once on the main thread (so the materials
+	// that share the shader get the values of its new uniforms before it is drawn), else at the
+	// queued recompile.
+	void _announce(bool p_announce);
 
-	void _emitter_changed();
+	Callable _emitter_callable(const Ref<VFXEmitter> &p_emitter);
+	void _emitter_changed(ObjectID p_emitter);
 	// Shifts the event targets of the emitters after one was removed or moved.
 	void _remove_event_targets(int p_removed, int p_old_count);
 	void _remap_event_targets(int p_from, int p_to);
@@ -142,9 +175,10 @@ public:
 	int get_emitter_count() const;
 	Ref<VFXEmitter> get_emitter(int p_index) const;
 
-	// Returns ERR_ALREADY_EXISTS if the name is taken and ERR_INVALID_PARAMETER if it is not an
-	// identifier (letters, digits and underscores, not starting with a digit), the type is
-	// unknown or the position is not -1 (append) or in `[0, parameter count]`.
+	// Returns ERR_INVALID_PARAMETER if the name is not an identifier (letters, digits and
+	// underscores, not starting with a digit), the type is unknown or the position is not -1
+	// (append) or in `[0, parameter count]`, and ERR_ALREADY_EXISTS if the name is taken; checked
+	// in that order.
 	Error add_parameter(const StringName &p_name, ParameterType p_type, const Variant &p_default, int p_position = -1);
 	void remove_parameter(const StringName &p_name);
 	// Moves a parameter in the list (the order the Inspector of an instance shows them in).
@@ -174,12 +208,23 @@ public:
 
 	// The reasons the emitter cannot be compiled, in a stable order. Empty = valid.
 	PackedStringArray validate_emitter(int p_index) const;
+	// The same messages, each with what it is about (the blocks bound to a missing parameter, the
+	// output, else the emitter). Not bound.
+	LocalVector<VFXCompileError> validate_emitter_entries(int p_index) const;
+	// Whether following the emitter's event links (to other emitters in the Event spawn mode)
+	// leads back to it. Not bound.
+	bool is_in_event_cycle(int p_index) const;
 
 	// The emitter's shared particle shader, compiled now if it is out of date. On a failed compile
-	// it is the last good one; null if the emitter never compiled.
+	// it is the last good one; null if the emitter never compiled. These getters compile like it,
+	// and a compile that changes a shader instances may hold emits `shaders_changed` before they
+	// return (on the main thread; elsewhere at the queued recompile).
 	Ref<Shader> get_emitter_shader(int p_index);
 	// validate_emitter() followed by the compile errors of the emitter's current state.
 	PackedStringArray get_emitter_errors(int p_index);
+	// The same messages in the same order, each with what it is about, so an editor can show it on
+	// the right block, the output or the emitter. Not bound.
+	LocalVector<VFXCompileError> get_emitter_error_entries(int p_index);
 	// The parameters the last good shader of the emitter reads, in parameter order.
 	LocalVector<StringName> get_emitter_used_parameters(int p_index);
 	// The same with the type and default each parameter had at that compile.

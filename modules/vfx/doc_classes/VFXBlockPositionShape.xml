@@ -6,6 +6,7 @@
 	<description>
 		Moves each particle away from the emission origin by a random point of a shape ([member shape]). The offset is in emitter space and is added to the particle's position, so with an [constant VFXEmitter.SPAWN_EVENT] emitter it is an offset from the place the source particle was.
 		All volumes and surfaces are sampled uniformly. Lengths are in metres. Negative radii, heights and extents count as [code]0.0[/code].
+		The Inspector shows only the properties the current [member shape] uses (and [member inner_radius] only for a volume); the others keep their values and are saved. A property that is bound to a parameter is always shown.
 	</description>
 	<tutorials>
 	</tutorials>

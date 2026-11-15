@@ -57,6 +57,21 @@ const char *const RANDOM_FUNCTIONS =
 		"}\n";
 
 const char *const EVENT_CALL = "emit_subparticle(TRANSFORM, VELOCITY, COLOR, CUSTOM, FLAG_EMIT_POSITION | FLAG_EMIT_VELOCITY | FLAG_EMIT_COLOR);";
+// Up to this many event particles are separate calls; more are a loop, so the size of the shader
+// does not grow with the count.
+constexpr int MAX_UNROLLED_EVENTS = 4;
+
+// The event calls of an emitter, each line indented by `p_indent`.
+String event_calls(int p_count, const String &p_indent) {
+	if (p_count > MAX_UNROLLED_EVENTS) {
+		return p_indent + "for (int vfx_event = 0; vfx_event < " + itos(p_count) + "; vfx_event++) {\n" + p_indent + "\t" + EVENT_CALL + "\n" + p_indent + "}\n";
+	}
+	String ret;
+	for (int i = 0; i < p_count; i++) {
+		ret += p_indent + EVENT_CALL + "\n";
+	}
+	return ret;
+}
 
 using VFXBlockUtils::float_literal;
 
@@ -162,11 +177,37 @@ ShaderLanguage::DataType global_uniform_type(const StringName &p_name) {
 	return ShaderLanguage::DataType(RenderingServer::global_shader_uniform_type_get_shader_datatype(RenderingServer::get_singleton()->global_shader_parameter_get_type(p_name)));
 }
 
+// The error with the block it is about, found in the emitter's list of the stage. Without a
+// block (or one that is not in that list) it is about `p_other_source`.
+VFXCompileError make_error(const VFXEmitter *p_emitter, const String &p_message, const VFXBlock *p_block, VFXBlock::Stage p_stage, VFXCompileError::Source p_other_source) {
+	VFXCompileError entry;
+	entry.message = p_message;
+	entry.source = p_other_source;
+	if (!p_block) {
+		return entry;
+	}
+	const Vector<Ref<VFXBlock>> &blocks = p_emitter->get_blocks(p_stage);
+	for (int i = 0; i < blocks.size(); i++) {
+		if (blocks[i].ptr() == p_block) {
+			VFXCompileError::Block block;
+			block.stage = p_stage;
+			block.index = i;
+			block.block = p_block->get_instance_id();
+			entry.source = VFXCompileError::SOURCE_BLOCKS;
+			entry.blocks.push_back(block);
+			break;
+		}
+	}
+	return entry;
+}
+
 // Where a Custom Code block's text sits in the generated source (1-based lines).
 struct UserCodeRange {
 	int first_line = 0;
 	int line_count = 0;
 	String block_name;
+	const VFXBlock *block = nullptr;
+	VFXBlock::Stage stage = VFXBlock::STAGE_INIT;
 };
 
 // Called when the generated source does not compile. A Custom Code mistake does not always show
@@ -175,8 +216,8 @@ struct UserCodeRange {
 // with every custom text blanked out the source must compile, and the first block that breaks
 // it when put back alone is the culprit. Returns false when the error is not caused by custom
 // code. The message names the block and counts lines within its text, clamped to its last
-// non-blank line.
-bool blame_user_code(const String &p_code, const LocalVector<UserCodeRange> &p_ranges, String &r_message) {
+// non-blank line; `r_range` is the index of the block's range.
+bool blame_user_code(const String &p_code, const LocalVector<UserCodeRange> &p_ranges, String &r_message, int &r_range) {
 	if (p_ranges.is_empty()) {
 		return false;
 	}
@@ -217,6 +258,7 @@ bool blame_user_code(const String &p_code, const LocalVector<UserCodeRange> &p_r
 		}
 		const int block_line = CLAMP(line - range.first_line + 1, 1, last_line);
 		r_message = vformat("%s: %s (line %d of the block).", range.block_name, error, block_line);
+		r_range = r;
 		return true;
 	}
 	return false;
@@ -235,12 +277,16 @@ VFXCodeBuilder::VFXCodeBuilder(const VFXSystem *p_system, const VFXEmitter *p_em
 	declare_attribute("size", Variant::FLOAT);
 }
 
-void VFXCodeBuilder::_add_error(const String &p_message) {
+void VFXCodeBuilder::_add_error(const String &p_message, const VFXBlock *p_block) {
 	errors.push_back(p_message);
+	ErrorSource source;
+	source.block = p_block;
+	source.stage = stage;
+	error_sources.push_back(source);
 }
 
 void VFXCodeBuilder::error(const String &p_message) {
-	_add_error(block ? block->get_block_name() + ": " + p_message : p_message);
+	_add_error(block ? block->get_block_name() + ": " + p_message : p_message, block);
 }
 
 bool VFXCodeBuilder::_find_property(const VFXBlock *p_block, const StringName &p_property, PropertyInfo &r_info) const {
@@ -273,7 +319,7 @@ String VFXCodeBuilder::value(const VFXBlock *p_block, const StringName &p_proper
 	const String prefix = p_block->get_block_name() + ": ";
 	PropertyInfo info;
 	if (!_find_property(p_block, p_property, info)) {
-		_add_error(prefix + vformat("Unknown property %s.", p_property));
+		_add_error(prefix + vformat("Unknown property %s.", p_property), p_block);
 		return "0.0";
 	}
 
@@ -282,7 +328,7 @@ String VFXCodeBuilder::value(const VFXBlock *p_block, const StringName &p_proper
 		if (parameter_value_type(system->get_parameter_type(parameter)) == info.type) {
 			return _parameter_uniform(parameter);
 		}
-		_add_error(prefix + vformat("Parameter %s has the wrong type for %s.", system->get_parameter_name(parameter), p_property));
+		_add_error(prefix + vformat("Parameter %s has the wrong type for %s.", system->get_parameter_name(parameter), p_property), p_block);
 	}
 
 	const Variant constant = p_block->get(p_property);
@@ -311,7 +357,7 @@ String VFXCodeBuilder::value(const VFXBlock *p_block, const StringName &p_proper
 			return vector_literal("vec4", components, 4);
 		}
 		default:
-			_add_error(prefix + vformat("Property %s cannot be used as a shader value.", p_property));
+			_add_error(prefix + vformat("Property %s cannot be used as a shader value.", p_property), p_block);
 			return "0.0";
 	}
 }
@@ -321,7 +367,7 @@ String VFXCodeBuilder::texture(const VFXBlock *p_block, const StringName &p_prop
 	const String prefix = p_block->get_block_name() + ": ";
 	PropertyInfo info;
 	if (!_find_property(p_block, p_property, info)) {
-		_add_error(prefix + vformat("Unknown property %s.", p_property));
+		_add_error(prefix + vformat("Unknown property %s.", p_property), p_block);
 	}
 	VFXSystem::ParameterType expected = VFXSystem::PARAM_TEXTURE;
 	if (info.hint_string == "Curve") {
@@ -335,7 +381,7 @@ String VFXCodeBuilder::texture(const VFXBlock *p_block, const StringName &p_prop
 		if (system->get_parameter_type(parameter) == expected) {
 			return _parameter_uniform(parameter);
 		}
-		_add_error(prefix + vformat("Parameter %s has the wrong type for %s.", system->get_parameter_name(parameter), p_property));
+		_add_error(prefix + vformat("Parameter %s has the wrong type for %s.", system->get_parameter_name(parameter), p_property), p_block);
 	}
 
 	// One uniform per texture, numbered in order of first use.
@@ -490,6 +536,8 @@ void VFXCodeBuilder::user_code(const String &p_code) {
 	// line() writes one line of output per line of the input.
 	range.line_count = p_code.split("\n").size();
 	range.block_name = block ? block->get_block_name() : String();
+	range.block = block;
+	range.stage = stage;
 	user_code_ranges.push_back(range);
 	line(p_code);
 }
@@ -617,7 +665,10 @@ VFXCompileResult VFXCompiler::compile_emitter(const VFXSystem *p_system, int p_e
 	ERR_FAIL_NULL_V(p_system, result);
 	ERR_FAIL_INDEX_V(p_emitter, p_system->get_emitter_count(), result);
 	const Ref<VFXEmitter> emitter = p_system->get_emitter(p_emitter);
-	result.errors = p_system->validate_emitter(p_emitter);
+	result.error_entries = p_system->validate_emitter_entries(p_emitter);
+	for (const VFXCompileError &entry : result.error_entries) {
+		result.errors.push_back(entry.message);
+	}
 
 	VFXCodeBuilder builder(p_system, emitter.ptr());
 	LocalVector<VFXCodeBuilder::UserCode> init_user_code;
@@ -627,6 +678,8 @@ VFXCompileResult VFXCompiler::compile_emitter(const VFXSystem *p_system, int p_e
 	const String update_code = _generate_blocks(builder, emitter.ptr(), VFXBlock::STAGE_UPDATE, update_user_code);
 	String output_code;
 	const Ref<VFXOutput> output = emitter->get_output();
+	// The errors the output reports are about the output.
+	const int output_errors_from = builder.errors.size();
 	if (output.is_valid()) {
 		output->generate(builder);
 		const String body = builder._take_code();
@@ -635,6 +688,8 @@ VFXCompileResult VFXCompiler::compile_emitter(const VFXSystem *p_system, int p_e
 		}
 	}
 
+	const int output_errors_to = builder.errors.size();
+
 	const String age = builder.attribute("age");
 	const String lifetime = builder.attribute("lifetime");
 	const String size = builder.attribute("size");
@@ -642,12 +697,6 @@ VFXCompileResult VFXCompiler::compile_emitter(const VFXSystem *p_system, int p_e
 	// Events: the target must be another emitter of the system (validation reports the rest).
 	const int target = emitter->get_event_target();
 	const bool has_event = target >= 0 && target < p_system->get_emitter_count() && target != p_emitter;
-	String events;
-	if (has_event) {
-		for (int i = 0; i < emitter->get_event_count(); i++) {
-			events += String("\t\t") + EVENT_CALL + "\n";
-		}
-	}
 	const VFXEmitter::EventTrigger trigger = emitter->get_event_trigger();
 	// An on-collision event fires when a contact begins: the particle remembers whether it was in
 	// contact last frame. Declared after everything else, so the blocks' attributes keep their
@@ -695,7 +744,7 @@ VFXCompileResult VFXCompiler::compile_emitter(const VFXSystem *p_system, int p_e
 	// Where the user-written code sits in the final source, to map a shader error to its block.
 	LocalVector<UserCodeRange> user_code_ranges;
 	for (const VFXCodeBuilder::UserCode &range : init_user_code) {
-		user_code_ranges.push_back({ code.count("\n") + range.line + 1, range.line_count, range.block_name });
+		user_code_ranges.push_back({ code.count("\n") + range.line + 1, range.line_count, range.block_name, range.block, range.stage });
 	}
 	code += init_code;
 	// The over-life blocks multiply what the Initialize blocks made of the colour and the size.
@@ -715,7 +764,7 @@ VFXCompileResult VFXCompiler::compile_emitter(const VFXSystem *p_system, int p_e
 	// The attractor nodes of the scene push every particle, whatever the update blocks do.
 	code += "\tVELOCITY += ATTRACTOR_FORCE * DELTA;\n";
 	for (const VFXCodeBuilder::UserCode &range : update_user_code) {
-		user_code_ranges.push_back({ code.count("\n") + range.line + 1, range.line_count, range.block_name });
+		user_code_ranges.push_back({ code.count("\n") + range.line + 1, range.line_count, range.block_name, range.block, range.stage });
 	}
 	code += update_code;
 	code += "\t" + age + " += DELTA / max(" + lifetime + ", 0.001);\n";
@@ -723,10 +772,11 @@ VFXCompileResult VFXCompiler::compile_emitter(const VFXSystem *p_system, int p_e
 	// The engine restarts a Rate particle on the frame its life would run out, before process()
 	// sees age >= 1: die (and fire on-death events) on the last frame that does not reach the end
 	// of the lifetime by more than this frame's delta. ACTIVE = false in the same branch keeps it
-	// from firing twice.
-	code += "\tif (" + age + " >= 1.0 || (1.0 - " + age + ") * " + lifetime + " <= DELTA) {\n";
-	if (trigger == VFXEmitter::EVENT_ON_DEATH) {
-		code += events;
+	// from firing twice. A particle that a block killed this frame (Attract, Collide, Custom Code)
+	// did not die of age: it fires no on-death event.
+	code += "\tif (ACTIVE && (" + age + " >= 1.0 || (1.0 - " + age + ") * " + lifetime + " <= DELTA)) {\n";
+	if (has_event && trigger == VFXEmitter::EVENT_ON_DEATH) {
+		code += event_calls(emitter->get_event_count(), "\t\t");
 	}
 	code += "\t\tACTIVE = false;\n";
 	code += "\t}\n";
@@ -744,16 +794,18 @@ VFXCompileResult VFXCompiler::compile_emitter(const VFXSystem *p_system, int p_e
 	if (has_event && trigger == VFXEmitter::EVENT_ON_COLLISION) {
 		// Not again on the next frames of the same contact (a particle resting on a collider
 		// collides every frame); again after it has left the collider and hits it once more.
-		code += "\tif (COLLIDED && " + was_colliding + " < 0.5) {\n" + events + "\t}\n";
+		code += "\tif (COLLIDED && " + was_colliding + " < 0.5) {\n" + event_calls(emitter->get_event_count(), "\t\t") + "\t}\n";
 		code += "\t" + was_colliding + " = COLLIDED ? 1.0 : 0.0;\n";
 	}
 	if (has_event && trigger == VFXEmitter::EVENT_INTERVAL) {
-		// Fires once per interval boundary crossed during this frame.
+		// Fires once per interval boundary crossed during this frame, by a particle that is still
+		// alive: not on the frame it died (or a block killed it). The time before this frame is
+		// never below 0, so the first frame does not cross a boundary at 0.
 		const String interval = float_literal(emitter->get_event_interval());
-		code += "\t{\n";
+		code += "\tif (ACTIVE) {\n";
 		code += "\t\tfloat vfx_time = " + age + " * " + lifetime + ";\n";
-		code += "\t\tif (floor(vfx_time / " + interval + ") > floor((vfx_time - DELTA) / " + interval + ")) {\n";
-		code += events.replace("\t\t", "\t\t\t");
+		code += "\t\tif (floor(vfx_time / " + interval + ") > floor(max(vfx_time - DELTA, 0.0) / " + interval + ")) {\n";
+		code += event_calls(emitter->get_event_count(), "\t\t\t");
 		code += "\t\t}\n";
 		code += "\t}\n";
 	}
@@ -762,6 +814,11 @@ VFXCompileResult VFXCompiler::compile_emitter(const VFXSystem *p_system, int p_e
 
 	result.code = code;
 	result.errors.append_array(builder.get_errors());
+	for (uint32_t i = 0; i < builder.error_sources.size(); i++) {
+		const bool from_output = int(i) >= output_errors_from && int(i) < output_errors_to;
+		const VFXCodeBuilder::ErrorSource &source = builder.error_sources[i];
+		result.error_entries.push_back(make_error(emitter.ptr(), builder.errors[i], source.block, source.stage, from_output ? VFXCompileError::SOURCE_OUTPUT : VFXCompileError::SOURCE_EMITTER));
+	}
 	for (uint32_t i = 0; i < builder.parameter_used.size(); i++) {
 		if (builder.parameter_used[i]) {
 			result.used_parameters.push_back(p_system->get_parameter_name(i));
@@ -779,10 +836,14 @@ VFXCompileResult VFXCompiler::compile_emitter(const VFXSystem *p_system, int p_e
 		int shader_line = 0;
 		if (validate_source(result.code, &shader_error, &shader_line) != OK) {
 			String user_error;
-			if (blame_user_code(result.code, user_code_ranges, user_error)) {
+			int range = -1;
+			if (blame_user_code(result.code, user_code_ranges, user_error, range)) {
 				result.errors.push_back(user_error);
+				result.error_entries.push_back(make_error(emitter.ptr(), user_error, user_code_ranges[range].block, user_code_ranges[range].stage, VFXCompileError::SOURCE_EMITTER));
 			} else {
-				result.errors.push_back(vformat("Generated shader is invalid: %s (line %d).", shader_error, shader_line));
+				const String message = vformat("Generated shader is invalid: %s (line %d).", shader_error, shader_line);
+				result.errors.push_back(message);
+				result.error_entries.push_back(make_error(emitter.ptr(), message, nullptr, VFXBlock::STAGE_INIT, VFXCompileError::SOURCE_EMITTER));
 			}
 		}
 	}

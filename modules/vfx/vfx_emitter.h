@@ -162,7 +162,8 @@ public:
 	bool add_block(VFXBlock::Stage p_stage, const Ref<VFXBlock> &p_block, int p_position = -1);
 	void remove_block(VFXBlock::Stage p_stage, int p_index);
 	void move_block(VFXBlock::Stage p_stage, int p_from, int p_to);
-	// Null, repeated and unsupported entries are skipped with an error.
+	// Null entries (the Inspector's "Add Element" makes one) are skipped; repeated and unsupported
+	// ones are skipped with an error.
 	void set_init_blocks(const TypedArray<VFXBlock> &p_blocks);
 	TypedArray<VFXBlock> get_init_blocks() const;
 	void set_update_blocks(const TypedArray<VFXBlock> &p_blocks);
