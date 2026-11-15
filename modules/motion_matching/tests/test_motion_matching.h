@@ -32,6 +32,7 @@
 
 #include "../motion_matching_baker.h"
 #include "../motion_matching_database.h"
+#include "../motion_matching_playback.h"
 #include "../motion_matching_trajectory.h"
 
 #include "core/io/resource_loader.h"
@@ -934,6 +935,178 @@ TEST_CASE("[MotionMatching] Trajectory build") {
 	T::build(Vector2(), Vector2(0.005f, 0), Vector2(), 0.27f, 0.1f, times, tiny);
 	CHECK(tiny[11] == doctest::Approx(1.0f));
 	CHECK(tiny[10] == doctest::Approx(0.0f));
+}
+
+TEST_CASE("[MotionMatching] Blend stack weights") {
+	Ref<MotionMatchingDatabase> db = make_table();
+	Ref<AnimationNodeMotionMatchingPlayback> pb;
+	pb.instantiate();
+	const double blend = 0.3;
+
+	const auto check_sum = [&]() {
+		float sum = 0.0f;
+		for (int i = 0; i < pb->get_entry_count(); i++) {
+			const float w = pb->get_entry_weight(i, blend);
+			CHECK(w >= 0.0f);
+			sum += w;
+		}
+		CHECK(sum == doctest::Approx(1.0f));
+	};
+
+	CHECK(pb->is_empty());
+	pb->push(0, "a", 0.0);
+	CHECK(pb->get_entry_weight(0, blend) == doctest::Approx(1.0f));
+	pb->push(1, "b", 0.0);
+	CHECK(pb->get_entry_weight(1, blend) == doctest::Approx(0.0f));
+	CHECK(pb->get_entry_weight(0, blend) == doctest::Approx(1.0f));
+	pb->advance(0.15, *db.ptr(), blend);
+	CHECK(pb->get_entry_weight(1, blend) == doctest::Approx(0.5f));
+	CHECK(pb->get_entry_weight(0, blend) == doctest::Approx(0.5f));
+	pb->advance(0.15, *db.ptr(), blend);
+	CHECK(pb->get_entry_count() == 1); // The hidden entry is gone.
+	CHECK(pb->get_current_animation() == StringName("b"));
+	CHECK(pb->get_entry_weight(0, blend) == doctest::Approx(1.0f));
+
+	// Push three more at 0.05 s intervals: the weights sum to 1 after every push and advance.
+	for (int i = 0; i < 3; i++) {
+		pb->push(i % 2, "c", 0.0);
+		check_sum();
+		pb->advance(0.05, *db.ptr(), blend);
+		check_sum();
+	}
+	CHECK(pb->get_entry_count() == 4);
+
+	// A fifth push while four are still fading drops the oldest.
+	pb->push(0, "e", 0.0);
+	CHECK(pb->get_entry_count() == 4);
+	CHECK(pb->get_current_animation() == StringName("e"));
+	check_sum();
+	pb->advance(0.05, *db.ptr(), blend);
+	check_sum();
+	pb->advance(0.07, *db.ptr(), blend);
+	check_sum();
+	pb->advance(10.0, *db.ptr(), blend);
+	CHECK(pb->get_entry_count() == 1);
+	check_sum();
+
+	// A fade completes in exactly blend_time.
+	pb->reset();
+	pb->push(0, "a", 0.0);
+	pb->push(1, "b", 0.0);
+	pb->advance(blend, *db.ptr(), blend);
+	CHECK(pb->get_entry_count() == 1);
+	CHECK(pb->get_current_animation() == StringName("b"));
+
+	// Blend time 0: the newest entry has weight 1 immediately and the others go on advance.
+	pb->reset();
+	pb->push(0, "a", 0.0);
+	pb->push(1, "b", 0.0);
+	CHECK(pb->get_entry_weight(1, 0.0) == doctest::Approx(1.0f));
+	CHECK(pb->get_entry_weight(0, 0.0) == doctest::Approx(0.0f));
+	pb->advance(0.01, *db.ptr(), 0.0);
+	CHECK(pb->get_entry_count() == 1);
+	CHECK(pb->get_entry_weight(0, 0.0) == doctest::Approx(1.0f));
+}
+
+TEST_CASE("[MotionMatching] Blend stack time") {
+	Ref<MotionMatchingDatabase> db = make_table();
+	Ref<AnimationNodeMotionMatchingPlayback> pb;
+	pb.instantiate();
+	const double blend = 0.3;
+
+	// A looping clip wraps.
+	pb->push(0, "a", 0.0);
+	pb->advance(5.0 / 30.0, *db.ptr(), blend);
+	CHECK(pb->get_entry(0).time == doctest::Approx(1.0 / 30.0));
+	CHECK(pb->get_entry(0).wrapped);
+	CHECK(pb->get_entry(0).last_delta == doctest::Approx(5.0 / 30.0));
+	pb->advance(1.0 / 30.0, *db.ptr(), blend);
+	CHECK_FALSE(pb->get_entry(0).wrapped);
+
+	// A clip that does not loop stops at its end.
+	pb->reset();
+	pb->push(1, "b", 0.0);
+	pb->advance(1.0, *db.ptr(), blend);
+	CHECK(pb->get_entry(0).time == doctest::Approx(3.0 / 30.0));
+	CHECK(pb->get_entry(0).last_delta == doctest::Approx(3.0 / 30.0));
+	CHECK_FALSE(pb->get_entry(0).wrapped);
+	pb->advance(1.0, *db.ptr(), blend);
+	CHECK(pb->get_entry(0).time == doctest::Approx(3.0 / 30.0));
+	CHECK(pb->get_entry(0).last_delta == doctest::Approx(0.0));
+
+	// A pushed entry has not moved.
+	pb->reset();
+	pb->push(0, "a", 1.0 / 30.0);
+	pb->advance(0.01, *db.ptr(), blend);
+	pb->push(1, "b", 0.0);
+	CHECK(pb->get_entry(1).last_delta == doctest::Approx(0.0));
+	CHECK_FALSE(pb->get_entry(1).wrapped);
+	CHECK(pb->get_entry(1).fade_elapsed == doctest::Approx(0.0));
+
+	// A zero delta changes no time and no fade.
+	const double time_a = pb->get_entry(0).time;
+	const double time_b = pb->get_entry(1).time;
+	const double fade_b = pb->get_entry(1).fade_elapsed;
+	const double since = pb->time_since_search;
+	pb->advance(0.0, *db.ptr(), blend);
+	CHECK(pb->get_entry_count() == 2);
+	CHECK(pb->get_entry(0).time == time_a);
+	CHECK(pb->get_entry(1).time == time_b);
+	CHECK(pb->get_entry(1).fade_elapsed == fade_b);
+	CHECK(pb->time_since_search == since);
+	CHECK(pb->get_entry(1).last_delta == 0.0);
+	CHECK(pb->get_entry_weight(1, blend) == doctest::Approx(0.0f));
+	pb->advance(-1.0, *db.ptr(), blend); // A negative delta counts as zero.
+	CHECK(pb->get_entry(1).time == time_b);
+	CHECK(pb->get_entry(1).fade_elapsed == fade_b);
+	// A zero delta with a zero blend time removes what any advance with that blend time removes.
+	pb->advance(0.0, *db.ptr(), 0.0);
+	CHECK(pb->get_entry_count() == 1);
+
+	// The search timer follows the delta.
+	pb->reset();
+	pb->push(0, "a", 0.0);
+	pb->advance(0.125, *db.ptr(), blend);
+	CHECK(pb->time_since_search == doctest::Approx(0.125));
+
+	// A long delta on a four-entry stack leaves one entry inside its clip.
+	pb->reset();
+	pb->push(0, "a", 0.0);
+	pb->push(1, "b", 0.0);
+	pb->push(0, "c", 0.0);
+	pb->push(1, "d", 0.0);
+	CHECK(pb->get_entry_count() == 4);
+	pb->advance(1.0, *db.ptr(), blend);
+	CHECK(pb->get_entry_count() == 1);
+	CHECK(pb->get_entry_weight(0, blend) == doctest::Approx(1.0f));
+	CHECK(pb->get_entry(0).time >= 0.0);
+	CHECK(pb->get_entry(0).time <= db->get_clip(pb->get_entry(0).clip).length);
+
+	// An empty stack advances without trouble.
+	pb->reset();
+	pb->advance(1.0, *db.ptr(), blend);
+	CHECK(pb->is_empty());
+
+	// reset() clears the search state too.
+	pb->push(0, "a", 0.5 / 30.0);
+	pb->advance(0.01, *db.ptr(), blend);
+	pb->request_search();
+	pb->reset();
+	CHECK(pb->is_empty());
+	CHECK(pb->get_current_animation() == StringName());
+	CHECK(pb->get_current_time() == 0.0);
+	CHECK(pb->time_since_search == 0.0);
+	CHECK_FALSE(pb->search_requested);
+}
+
+TEST_CASE("[MotionMatching] Playback is local to the scene") {
+	Ref<AnimationNodeMotionMatchingPlayback> pb;
+	pb.instantiate();
+	CHECK(pb->is_local_to_scene());
+	pb->request_search();
+	CHECK(pb->search_requested);
+	pb->push(0, "a", 0.25);
+	CHECK(pb->get_current_time() == doctest::Approx(0.25));
 }
 
 } // namespace TestMotionMatching
