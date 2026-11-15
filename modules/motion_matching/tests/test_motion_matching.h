@@ -32,6 +32,7 @@
 
 #include "../motion_matching_baker.h"
 #include "../motion_matching_database.h"
+#include "../motion_matching_trajectory.h"
 
 #include "core/io/resource_loader.h"
 #include "core/io/resource_saver.h"
@@ -815,6 +816,124 @@ TEST_CASE("[MotionMatching][SceneTree] Fingerprint") {
 	// A second character has the same clip names, lengths and loop modes and the same track.
 	TestCharacter second = make_character();
 	CHECK(db->matches(second.tree));
+}
+
+TEST_CASE("[MotionMatching] Trajectory prediction") {
+	using T = MotionMatchingTrajectory;
+	CHECK(T::predict_position(Vector2(0, 2), Vector2(3, 0), 0.25f, 0.0f).is_zero_approx());
+	// Already at the desired velocity: a straight line.
+	CHECK(T::predict_position(Vector2(0, 1.5), Vector2(0, 1.5), 0.25f, 0.67f).is_equal_approx(Vector2(0, 1.5 * 0.67)));
+	// From rest: behind the straight line, never beyond it, and monotonic in time.
+	Vector2 p = T::predict_position(Vector2(), Vector2(0, 1.5), 0.25f, 0.33f);
+	CHECK(p.y > 0.0f);
+	CHECK(p.y < 1.5f * 0.33f);
+	float previous = 0.0f;
+	for (int i = 1; i <= 40; i++) {
+		const float z = T::predict_position(Vector2(), Vector2(0, 1.5), 0.25f, i * 0.05f).y;
+		CHECK(z > previous);
+		CHECK(z < 1.5f * i * 0.05f);
+		previous = z;
+	}
+	// The velocity has converged after many halflives: the lag is the constant 2 d / y.
+	// Compare predict_position(t = 20) - predict_position(t = 19) with desired * 1.
+	const Vector2 step = T::predict_position(Vector2(), Vector2(0, 1.5), 0.25f, 20.0f) - T::predict_position(Vector2(), Vector2(0, 1.5), 0.25f, 19.0f);
+	CHECK(step.is_equal_approx(Vector2(0, 1.5)));
+	const float y = 2.0f * (float)Math::LN2 / 0.25f;
+	CHECK(T::predict_position(Vector2(), Vector2(0, 1.5), 0.25f, 20.0f).y == doctest::Approx(1.5f * 20.0f - 1.5f * 2.0f / y));
+
+	CHECK(T::predict_angle(1.0f, 0.15f, 0.0f) == doctest::Approx(0.0f));
+	CHECK(T::predict_angle(1.0f, 0.15f, 10.0f) == doctest::Approx(1.0f));
+	CHECK(T::predict_angle(-1.0f, 0.15f, 0.15f) < 0.0f);
+	// Monotonic from 0 towards the goal.
+	CHECK(T::predict_angle(1.0f, 0.15f, 0.1f) < T::predict_angle(1.0f, 0.15f, 0.2f));
+	CHECK(T::predict_angle(1.0f, 0.15f, 0.2f) < 1.0f);
+	// A halflife of 0 is clamped, not a division by zero: results are finite.
+	CHECK(Math::is_finite(T::predict_angle(1.0f, 0.0f, 0.5f)));
+	CHECK(T::predict_angle(1.0f, 0.0f, 0.5f) == doctest::Approx(1.0f));
+	const Vector2 clamped = T::predict_position(Vector2(0, 2), Vector2(3, 0), 0.0f, 0.5f);
+	CHECK(Math::is_finite(clamped.x));
+	CHECK(Math::is_finite(clamped.y));
+	CHECK(clamped.x == doctest::Approx(1.5f).epsilon(0.001)); // The velocity converges at once: desired * t.
+	CHECK(clamped.y == doctest::Approx(0.0f).epsilon(0.01));
+}
+
+static bool _all_finite(const float *p_values, int p_count) {
+	bool finite = true;
+	for (int i = 0; i < p_count; i++) {
+		finite = finite && Math::is_finite(p_values[i]);
+	}
+	return finite;
+}
+
+TEST_CASE("[MotionMatching] Trajectory build") {
+	using T = MotionMatchingTrajectory;
+	PackedFloat32Array times;
+	times.push_back(0.33f);
+	times.push_back(0.67f);
+	times.push_back(1.0f);
+	float zero[12];
+	T::build(Vector2(), Vector2(), Vector2(), 0.27f, 0.1f, times, zero);
+	CHECK(_all_finite(zero, 12));
+	// Zero velocity, zero desired, zero facing: positions 0, facings (0, 1).
+	for (int i = 0; i < 3; i++) {
+		CHECK(zero[4 * i + 0] == doctest::Approx(0.0f));
+		CHECK(zero[4 * i + 1] == doctest::Approx(0.0f));
+		CHECK(zero[4 * i + 2] == doctest::Approx(0.0f));
+		CHECK(zero[4 * i + 3] == doctest::Approx(1.0f));
+	}
+
+	// Desired velocity (1.5, 0), no facing: turns to face the velocity.
+	float turning[12];
+	T::build(Vector2(), Vector2(1.5f, 0), Vector2(), 0.27f, 0.1f, times, turning);
+	CHECK(_all_finite(turning, 12));
+	CHECK(turning[0] > 0.0f);
+	CHECK(turning[1] == doctest::Approx(0.0f)); // Desired velocity has no z.
+	CHECK(turning[4 * 2 + 2] > 0.9f);
+	CHECK(turning[4 * 2 + 0] > turning[0]);
+	for (int i = 0; i < 3; i++) {
+		CHECK(turning[4 * i + 2] * turning[4 * i + 2] + turning[4 * i + 3] * turning[4 * i + 3] == doctest::Approx(1.0f));
+	}
+
+	// Desired velocity (1.5, 0), desired facing (0, 1): every facing is (0, 1) (strafing).
+	float strafing[12];
+	T::build(Vector2(), Vector2(1.5f, 0), Vector2(0, 1), 0.27f, 0.1f, times, strafing);
+	CHECK(_all_finite(strafing, 12));
+	for (int i = 0; i < 3; i++) {
+		CHECK(strafing[4 * i + 2] == doctest::Approx(0.0f));
+		CHECK(strafing[4 * i + 3] == doctest::Approx(1.0f));
+	}
+	CHECK(strafing[8] > 0.0f);
+
+	// Non-finite inputs give the output of zero.
+	float bad[12];
+	T::build(Vector2(NAN, INFINITY), Vector2(NAN, NAN), Vector2(INFINITY, NAN), 0.27f, 0.1f, times, bad);
+	CHECK(_all_finite(bad, 12));
+	for (int i = 0; i < 12; i++) {
+		CHECK(bad[i] == doctest::Approx(zero[i]));
+	}
+	T::build(Vector2(), Vector2(INFINITY, NAN), Vector2(), 0.27f, 0.1f, times, bad);
+	for (int i = 0; i < 12; i++) {
+		CHECK(bad[i] == doctest::Approx(zero[i]));
+	}
+	T::build(Vector2(), Vector2(NAN, NAN), Vector2(), 0.27f, 0.1f, times, bad);
+	for (int i = 0; i < 12; i++) {
+		CHECK(bad[i] == doctest::Approx(zero[i]));
+	}
+
+	// A non-finite component is replaced by zero on its own.
+	float half_bad[12];
+	float half_zeroed[12];
+	T::build(Vector2(), Vector2(NAN, 1.0f), Vector2(), 0.27f, 0.1f, times, half_bad);
+	T::build(Vector2(), Vector2(0.0f, 1.0f), Vector2(), 0.27f, 0.1f, times, half_zeroed);
+	for (int i = 0; i < 12; i++) {
+		CHECK(half_bad[i] == doctest::Approx(half_zeroed[i]));
+	}
+
+	// A desired facing wins over the desired velocity; a tiny velocity does not turn the character.
+	float tiny[12];
+	T::build(Vector2(), Vector2(0.005f, 0), Vector2(), 0.27f, 0.1f, times, tiny);
+	CHECK(tiny[11] == doctest::Approx(1.0f));
+	CHECK(tiny[10] == doctest::Approx(0.0f));
 }
 
 } // namespace TestMotionMatching
