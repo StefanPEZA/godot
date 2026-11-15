@@ -40,6 +40,7 @@ class VFXOperatorConstant : public VFXOperatorTyped {
 
 public:
 	virtual String get_operator_name() const override;
+	virtual String get_operator_category() const override;
 	virtual void get_input_ports(LocalVector<Port> &r_ports) const override;
 	virtual void get_output_ports(LocalVector<Port> &r_ports) const override;
 	virtual void generate(VFXCodeBuilder &p_builder, const LocalVector<String> &p_inputs, LocalVector<String> &r_outputs) const override;
@@ -68,6 +69,7 @@ public:
 	VFXSystem::ParameterType get_parameter_type() const;
 
 	virtual String get_operator_name() const override;
+	virtual String get_operator_category() const override;
 	virtual void get_input_ports(LocalVector<Port> &r_ports) const override;
 	virtual void get_output_ports(LocalVector<Port> &r_ports) const override;
 	virtual void generate(VFXCodeBuilder &p_builder, const LocalVector<String> &p_inputs, LocalVector<String> &r_outputs) const override;
@@ -112,6 +114,7 @@ public:
 	PortType get_custom_type() const;
 
 	virtual String get_operator_name() const override;
+	virtual String get_operator_category() const override;
 	virtual void get_input_ports(LocalVector<Port> &r_ports) const override;
 	virtual void get_output_ports(LocalVector<Port> &r_ports) const override;
 	virtual void generate(VFXCodeBuilder &p_builder, const LocalVector<String> &p_inputs, LocalVector<String> &r_outputs) const override;
@@ -123,6 +126,7 @@ class VFXOperatorCollision : public VFXOperator {
 
 public:
 	virtual String get_operator_name() const override;
+	virtual String get_operator_category() const override;
 	virtual void get_input_ports(LocalVector<Port> &r_ports) const override;
 	virtual void get_output_ports(LocalVector<Port> &r_ports) const override;
 	virtual uint32_t get_supported_stages() const override;
@@ -135,6 +139,7 @@ class VFXOperatorTime : public VFXOperator {
 
 public:
 	virtual String get_operator_name() const override;
+	virtual String get_operator_category() const override;
 	virtual void get_input_ports(LocalVector<Port> &r_ports) const override;
 	virtual void get_output_ports(LocalVector<Port> &r_ports) const override;
 	virtual void generate(VFXCodeBuilder &p_builder, const LocalVector<String> &p_inputs, LocalVector<String> &r_outputs) const override;
@@ -147,6 +152,7 @@ class VFXOperatorRandom : public VFXOperatorTyped {
 
 public:
 	virtual String get_operator_name() const override;
+	virtual String get_operator_category() const override;
 	virtual void get_input_ports(LocalVector<Port> &r_ports) const override;
 	virtual void get_output_ports(LocalVector<Port> &r_ports) const override;
 	virtual void generate(VFXCodeBuilder &p_builder, const LocalVector<String> &p_inputs, LocalVector<String> &r_outputs) const override;

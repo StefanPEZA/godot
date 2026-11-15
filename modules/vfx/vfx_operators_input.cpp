@@ -58,20 +58,16 @@ Variant::Type variant_type(VFXOperator::PortType p_type) {
 	}
 }
 
-VFXOperator::Port make_port(const StringName &p_name, VFXOperator::PortType p_type, real_t p_default = 0.0) {
-	VFXOperator::Port port;
-	port.name = p_name;
-	port.type = p_type;
-	port.default_value = Vector4(p_default, p_default, p_default, p_default);
-	return port;
-}
-
 } // namespace
 
 // VFXOperatorConstant
 
 String VFXOperatorConstant::get_operator_name() const {
 	return "Constant";
+}
+
+String VFXOperatorConstant::get_operator_category() const {
+	return "Inputs";
 }
 
 void VFXOperatorConstant::get_input_ports(LocalVector<Port> &r_ports) const {
@@ -156,6 +152,10 @@ String VFXOperatorParameter::get_operator_name() const {
 	return "Parameter";
 }
 
+String VFXOperatorParameter::get_operator_category() const {
+	return "Inputs";
+}
+
 void VFXOperatorParameter::get_input_ports(LocalVector<Port> &r_ports) const {
 }
 
@@ -188,10 +188,9 @@ void VFXOperatorParameter::generate(VFXCodeBuilder &p_builder, const LocalVector
 }
 
 bool VFXOperatorParameter::rename_parameter(const StringName &p_from, const StringName &p_to) {
-	if (parameter_name != p_from) {
+	if (!_rename_parameter_name(parameter_name, p_from, p_to)) {
 		return false;
 	}
-	parameter_name = p_to;
 	emit_changed();
 	return true;
 }
@@ -264,6 +263,10 @@ VFXOperator::PortType VFXOperatorAttribute::get_custom_type() const {
 
 String VFXOperatorAttribute::get_operator_name() const {
 	return "Attribute";
+}
+
+String VFXOperatorAttribute::get_operator_category() const {
+	return "Inputs";
 }
 
 void VFXOperatorAttribute::get_input_ports(LocalVector<Port> &r_ports) const {
@@ -353,6 +356,10 @@ String VFXOperatorCollision::get_operator_name() const {
 	return "Collision";
 }
 
+String VFXOperatorCollision::get_operator_category() const {
+	return "Inputs";
+}
+
 void VFXOperatorCollision::get_input_ports(LocalVector<Port> &r_ports) const {
 }
 
@@ -378,6 +385,10 @@ String VFXOperatorTime::get_operator_name() const {
 	return "Time";
 }
 
+String VFXOperatorTime::get_operator_category() const {
+	return "Inputs";
+}
+
 void VFXOperatorTime::get_input_ports(LocalVector<Port> &r_ports) const {
 }
 
@@ -395,6 +406,10 @@ void VFXOperatorTime::generate(VFXCodeBuilder &p_builder, const LocalVector<Stri
 
 String VFXOperatorRandom::get_operator_name() const {
 	return "Random";
+}
+
+String VFXOperatorRandom::get_operator_category() const {
+	return "Inputs";
 }
 
 void VFXOperatorRandom::get_input_ports(LocalVector<Port> &r_ports) const {

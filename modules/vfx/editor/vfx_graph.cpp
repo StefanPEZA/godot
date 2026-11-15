@@ -1889,13 +1889,14 @@ VFXGraph::VFXGraph() {
 
 	graph_operators = memnew(VFXGraphOperators);
 	graph_operators->setup(this);
-	// The conversions the compiler makes on a link: a Float to any vector or colour, and a Vector4
-	// to a colour and back.
-	for (int type = VFXOperator::PORT_VECTOR2; type <= VFXOperator::PORT_COLOR; type++) {
-		add_valid_connection_type(PORT_TYPE_VALUE + VFXOperator::PORT_FLOAT, PORT_TYPE_VALUE + type);
+	// The conversions the compiler makes on a link. A type connects to itself without a rule.
+	for (int from = VFXOperator::PORT_FLOAT; from <= VFXOperator::PORT_COLOR; from++) {
+		for (int to = VFXOperator::PORT_FLOAT; to <= VFXOperator::PORT_COLOR; to++) {
+			if (from != to && VFXOperator::can_convert(VFXOperator::PortType(from), VFXOperator::PortType(to))) {
+				add_valid_connection_type(PORT_TYPE_VALUE + from, PORT_TYPE_VALUE + to);
+			}
+		}
 	}
-	add_valid_connection_type(PORT_TYPE_VALUE + VFXOperator::PORT_VECTOR4, PORT_TYPE_VALUE + VFXOperator::PORT_COLOR);
-	add_valid_connection_type(PORT_TYPE_VALUE + VFXOperator::PORT_COLOR, PORT_TYPE_VALUE + VFXOperator::PORT_VECTOR4);
 
 	connect(SNAME("connection_request"), callable_mp(this, &VFXGraph::_connection_request));
 	connect(SNAME("disconnection_request"), callable_mp(this, &VFXGraph::_disconnection_request));

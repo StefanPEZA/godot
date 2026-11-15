@@ -39,15 +39,6 @@
 
 namespace {
 
-VFXOperator::Port make_port(const StringName &p_name, VFXOperator::PortType p_type, real_t p_default = 0.0, bool p_required = false) {
-	VFXOperator::Port port;
-	port.name = p_name;
-	port.type = p_type;
-	port.required = p_required;
-	port.default_value = Vector4(p_default, p_default, p_default, p_default);
-	return port;
-}
-
 // The sampler to read: the uniform of the parameter if the operator names one, else the texture
 // the operator owns. Returns "" after reporting why there is none.
 String get_sampler(VFXCodeBuilder &p_builder, const StringName &p_parameter_name, VFXSystem::ParameterType p_type, bool p_has_own, const Ref<Texture2D> &p_own_texture, const char *p_missing_message) {
@@ -109,6 +100,10 @@ String VFXOperatorSampleCurve::get_operator_name() const {
 	return "Sample Curve";
 }
 
+String VFXOperatorSampleCurve::get_operator_category() const {
+	return "Sampling";
+}
+
 void VFXOperatorSampleCurve::get_input_ports(LocalVector<Port> &r_ports) const {
 	r_ports.push_back(make_port("t", PORT_FLOAT));
 }
@@ -127,10 +122,9 @@ void VFXOperatorSampleCurve::generate(VFXCodeBuilder &p_builder, const LocalVect
 }
 
 bool VFXOperatorSampleCurve::rename_parameter(const StringName &p_from, const StringName &p_to) {
-	if (parameter_name != p_from) {
+	if (!_rename_parameter_name(parameter_name, p_from, p_to)) {
 		return false;
 	}
-	parameter_name = p_to;
 	emit_changed();
 	return true;
 }
@@ -190,6 +184,10 @@ String VFXOperatorSampleGradient::get_operator_name() const {
 	return "Sample Gradient";
 }
 
+String VFXOperatorSampleGradient::get_operator_category() const {
+	return "Sampling";
+}
+
 void VFXOperatorSampleGradient::get_input_ports(LocalVector<Port> &r_ports) const {
 	r_ports.push_back(make_port("t", PORT_FLOAT));
 }
@@ -208,10 +206,9 @@ void VFXOperatorSampleGradient::generate(VFXCodeBuilder &p_builder, const LocalV
 }
 
 bool VFXOperatorSampleGradient::rename_parameter(const StringName &p_from, const StringName &p_to) {
-	if (parameter_name != p_from) {
+	if (!_rename_parameter_name(parameter_name, p_from, p_to)) {
 		return false;
 	}
-	parameter_name = p_to;
 	emit_changed();
 	return true;
 }
@@ -246,6 +243,10 @@ bool VFXOperatorNoise::is_vector() const {
 
 String VFXOperatorNoise::get_operator_name() const {
 	return "Noise";
+}
+
+String VFXOperatorNoise::get_operator_category() const {
+	return "Sampling";
 }
 
 void VFXOperatorNoise::get_input_ports(LocalVector<Port> &r_ports) const {

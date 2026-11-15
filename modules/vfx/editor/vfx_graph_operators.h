@@ -261,9 +261,6 @@ public:
 	// Rewrites the constant labels of the operator's node, in place.
 	void update_constant_labels(const Ref<VFXEmitter> &p_emitter, int p_operator);
 
-	// Whether the output can feed the input, as the compiler converts a link: the same type, a
-	// Float to anything, a Vector4 to a Color and back.
-	static bool can_convert(VFXOperator::PortType p_from, VFXOperator::PortType p_to);
 	// The port type a property of the block reads when it is linked; false if it cannot be.
 	static bool get_property_port_type(const VFXBlock *p_block, const StringName &p_property, VFXOperator::PortType &r_type);
 	// A new operator of the class (with the operation set, if not -1), or null if the class is not

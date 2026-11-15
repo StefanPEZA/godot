@@ -61,6 +61,7 @@ public:
 	StringName get_parameter_name() const;
 
 	virtual String get_operator_name() const override;
+	virtual String get_operator_category() const override;
 	virtual void get_input_ports(LocalVector<Port> &r_ports) const override;
 	virtual void get_output_ports(LocalVector<Port> &r_ports) const override;
 	virtual void generate(VFXCodeBuilder &p_builder, const LocalVector<String> &p_inputs, LocalVector<String> &r_outputs) const override;
@@ -89,6 +90,7 @@ public:
 	StringName get_parameter_name() const;
 
 	virtual String get_operator_name() const override;
+	virtual String get_operator_category() const override;
 	virtual void get_input_ports(LocalVector<Port> &r_ports) const override;
 	virtual void get_output_ports(LocalVector<Port> &r_ports) const override;
 	virtual void generate(VFXCodeBuilder &p_builder, const LocalVector<String> &p_inputs, LocalVector<String> &r_outputs) const override;
@@ -112,6 +114,7 @@ public:
 	bool is_vector() const;
 
 	virtual String get_operator_name() const override;
+	virtual String get_operator_category() const override;
 	virtual void get_input_ports(LocalVector<Port> &r_ports) const override;
 	virtual void get_output_ports(LocalVector<Port> &r_ports) const override;
 	virtual void generate(VFXCodeBuilder &p_builder, const LocalVector<String> &p_inputs, LocalVector<String> &r_outputs) const override;

@@ -594,14 +594,6 @@ void VFXGraphOperators::update_constant_labels(const Ref<VFXEmitter> &p_emitter,
 
 // Types and classes.
 
-bool VFXGraphOperators::can_convert(VFXOperator::PortType p_from, VFXOperator::PortType p_to) {
-	// As VFXCodeBuilder converts a link.
-	if (p_from == p_to || p_from == VFXOperator::PORT_FLOAT) {
-		return true;
-	}
-	return (p_from == VFXOperator::PORT_VECTOR4 && p_to == VFXOperator::PORT_COLOR) || (p_from == VFXOperator::PORT_COLOR && p_to == VFXOperator::PORT_VECTOR4);
-}
-
 bool VFXGraphOperators::get_property_port_type(const VFXBlock *p_block, const StringName &p_property, VFXOperator::PortType &r_type) {
 	List<PropertyInfo> properties;
 	p_block->get_property_list(&properties);
@@ -839,7 +831,7 @@ bool VFXGraphOperators::_can_link(int p_column, int p_from, const StringName &p_
 		return false;
 	}
 	VFXOperator::PortType type = VFXOperator::PORT_FLOAT;
-	if (!_get_input_type(p_input, type) || !can_convert(output.type, type)) {
+	if (!_get_input_type(p_input, type) || !VFXOperator::can_convert(output.type, type)) {
 		return false;
 	}
 	// The source must not read the operator it would feed (a block feeds nothing).
@@ -1456,7 +1448,7 @@ void VFXGraphOperators::_menu_id_pressed(int p_id) {
 			LocalVector<VFXOperator::Port> inputs;
 			op->get_input_ports(inputs);
 			for (const VFXOperator::Port &input : inputs) {
-				if (input.linkable && can_convert(output.type, input.type)) {
+				if (input.linkable && VFXOperator::can_convert(output.type, input.type)) {
 					op->set_input_link(input.name, request.output_op, request.output_port);
 					break;
 				}
@@ -1470,7 +1462,7 @@ void VFXGraphOperators::_menu_id_pressed(int p_id) {
 			LocalVector<VFXOperator::Port> outputs;
 			op->get_output_ports(outputs);
 			for (const VFXOperator::Port &output : outputs) {
-				if (can_convert(output.type, type)) {
+				if (VFXOperator::can_convert(output.type, type)) {
 					_add_operator(column, op, &request.input, output.name);
 					return;
 				}

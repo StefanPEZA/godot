@@ -36,6 +36,7 @@
 #include "../vfx_operators_sampling.h"
 #include "test_vfx.h"
 
+#include "core/templates/hash_map.h"
 #include "core/templates/hashfuncs.h"
 
 #ifdef TOOLS_ENABLED
@@ -2983,6 +2984,73 @@ TEST_CASE("[SceneTree][VFX] Operators: every linkable property a block shows rea
 	// The one the default constant used to hide.
 	CHECK(read.has("VFXBlockAttract.kill_radius"));
 	MessageQueue::get_singleton()->flush();
+}
+
+TEST_CASE("[VFX] Operators: one conversion rule") {
+	constexpr int TYPE_COUNT = 5;
+	for (int from = 0; from < TYPE_COUNT; from++) {
+		for (int to = 0; to < TYPE_COUNT; to++) {
+			const VFXOperator::PortType from_type = VFXOperator::PortType(from);
+			const VFXOperator::PortType to_type = VFXOperator::PortType(to);
+			const bool vector4_color = (from_type == VFXOperator::PORT_VECTOR4 && to_type == VFXOperator::PORT_COLOR) || (from_type == VFXOperator::PORT_COLOR && to_type == VFXOperator::PORT_VECTOR4);
+			const bool expected = from == to || from_type == VFXOperator::PORT_FLOAT || vector4_color;
+			INFO(VFXOperator::get_port_type_name(from_type), " -> ", VFXOperator::get_port_type_name(to_type));
+			CHECK(VFXOperator::can_convert(from_type, to_type) == expected);
+		}
+	}
+	// Spelled out once more, so a wrong expectation above shows.
+	CHECK(VFXOperator::can_convert(VFXOperator::PORT_FLOAT, VFXOperator::PORT_COLOR));
+	CHECK(VFXOperator::can_convert(VFXOperator::PORT_VECTOR4, VFXOperator::PORT_COLOR));
+	CHECK(VFXOperator::can_convert(VFXOperator::PORT_COLOR, VFXOperator::PORT_VECTOR4));
+	CHECK_FALSE(VFXOperator::can_convert(VFXOperator::PORT_VECTOR3, VFXOperator::PORT_FLOAT));
+	CHECK_FALSE(VFXOperator::can_convert(VFXOperator::PORT_VECTOR2, VFXOperator::PORT_VECTOR3));
+	CHECK_FALSE(VFXOperator::can_convert(VFXOperator::PORT_VECTOR3, VFXOperator::PORT_COLOR));
+}
+
+TEST_CASE("[VFX] Operators: every operator has a menu category") {
+	const HashMap<String, String> expected = {
+		{ "VFXOperatorConstant", "Inputs" },
+		{ "VFXOperatorParameter", "Inputs" },
+		{ "VFXOperatorAttribute", "Inputs" },
+		{ "VFXOperatorCollision", "Inputs" },
+		{ "VFXOperatorTime", "Inputs" },
+		{ "VFXOperatorRandom", "Inputs" },
+		{ "VFXOperatorBinary", "Math" },
+		{ "VFXOperatorUnary", "Math" },
+		{ "VFXOperatorMix", "Math" },
+		{ "VFXOperatorClamp", "Math" },
+		{ "VFXOperatorSmoothstep", "Math" },
+		{ "VFXOperatorRemap", "Math" },
+		{ "VFXOperatorVector", "Vector" },
+		{ "VFXOperatorCompose", "Vector" },
+		{ "VFXOperatorSplit", "Vector" },
+		{ "VFXOperatorSampleCurve", "Sampling" },
+		{ "VFXOperatorSampleGradient", "Sampling" },
+		{ "VFXOperatorNoise", "Sampling" },
+	};
+
+	LocalVector<StringName> inheriters;
+	ClassDB::get_inheriters_from_class("VFXOperator", inheriters);
+	int checked = 0;
+	for (const StringName &class_name : inheriters) {
+		// Not the operators other tests register.
+		if (!String(class_name).begins_with("VFXOperator") || !ClassDB::can_instantiate(class_name)) {
+			continue;
+		}
+		INFO(String(class_name));
+		const Ref<VFXOperator> op = Object::cast_to<VFXOperator>(ClassDB::instantiate(class_name));
+		VFX_REQUIRE(op.is_valid());
+		const String category = op->get_operator_category();
+		CHECK((category == "Inputs" || category == "Math" || category == "Vector" || category == "Sampling"));
+		const String *mapped = expected.getptr(String(class_name));
+		CHECK_MESSAGE(mapped != nullptr, "The class is not in the expected mapping.");
+		if (mapped) {
+			CHECK(category == *mapped);
+		}
+		checked++;
+	}
+	// A class of the mapping that is not registered is as wrong as an unmapped one.
+	CHECK(checked == int(expected.size()));
 }
 
 #ifdef TOOLS_ENABLED
