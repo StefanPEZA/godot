@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="Sequence" inherits="Resource" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		A cinematic timeline made of an ordered list of tracks.
+	</brief_description>
+	<description>
+		A [Sequence] arranges camera cuts, animation clips, audio clips, nested sequences and events on one timeline. It is pure data: it holds a [member length], a [member frame_rate] and a list of [SequenceTrack]s, and it never touches the scene tree. A [SequencePlayer] plays it.
+		All times in a sequence are in seconds. The [member frame_rate] is used only for snapping and display in the editor, not for evaluation.
+		Tracks are evaluated in the order they appear in [member tracks]. Every [SequenceTrack] and [SequenceClip] is a [Resource], so a whole sequence can be saved as a single resource file and every clip can be edited in the Inspector. The [signal Resource.changed] signal of a sequence is emitted whenever the sequence, one of its tracks or one of their clips changes.
+		All [NodePath]s stored in a sequence's tracks and clips are relative to the [member SequencePlayer.root_node] of the [SequencePlayer] that plays it, the same convention as [AnimationPlayer].
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="add_track">
+			<return type="void" />
+			<param index="0" name="track" type="SequenceTrack" />
+			<param index="1" name="position" type="int" default="-1" />
+			<description>
+				Inserts [param track] at [param position] in [member tracks]. The default of [code]-1[/code] appends it at the end. Fails with an error if [param track] is [code]null[/code], is already in this sequence, or [param position] is out of range.
+			</description>
+		</method>
+		<method name="get_track" qualifiers="const">
+			<return type="SequenceTrack" />
+			<param index="0" name="index" type="int" />
+			<description>
+				Returns the track at [param index], or [code]null[/code] if the index is out of range.
+			</description>
+		</method>
+		<method name="get_track_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				Returns the number of tracks in the sequence.
+			</description>
+		</method>
+		<method name="move_track">
+			<return type="void" />
+			<param index="0" name="from" type="int" />
+			<param index="1" name="to" type="int" />
+			<description>
+				Moves the track at index [param from] so that it ends up at index [param to]. Tracks are evaluated in order, so this changes which track is evaluated first.
+			</description>
+		</method>
+		<method name="remove_track">
+			<return type="void" />
+			<param index="0" name="index" type="int" />
+			<description>
+				Removes the track at [param index]. Fails with an error if the index is out of range.
+			</description>
+		</method>
+	</methods>
+	<members>
+		<member name="frame_rate" type="float" setter="set_frame_rate" getter="get_frame_rate" default="30.0">
+			The number of frames per second used to snap times and to display them in the editor. It does not affect playback, which always uses exact times in seconds. Values below [code]1.0[/code] are clamped to [code]1.0[/code].
+		</member>
+		<member name="length" type="float" setter="set_length" getter="get_length" default="10.0">
+			The length of the sequence in seconds. Playback ends, or loops, when it reaches this time. Values below [code]0.001[/code] are clamped to [code]0.001[/code].
+		</member>
+		<member name="tracks" type="SequenceTrack[]" setter="set_tracks" getter="get_tracks" default="[]">
+			The tracks of the sequence, in evaluation order. Entries that are [code]null[/code] or appear more than once are skipped with an error.
+		</member>
+	</members>
+</class>

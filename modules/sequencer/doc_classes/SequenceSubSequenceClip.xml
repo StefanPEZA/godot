@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="SequenceSubSequenceClip" inherits="SequenceClip" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		A clip that plays another [Sequence] inside its parent.
+	</brief_description>
+	<description>
+		A clip for a [SequenceSubSequenceTrack]. While the clip is active, [member sequence] is evaluated at the position [code]offset + (t - start) * speed[/code], where [code]t[/code] is the time on the parent sequence's timeline. The nested sequence uses the same [member SequencePlayer.root_node] as its parent. A nested sequence that is longer than the clip is cut off at the clip's end.
+	</description>
+	<tutorials>
+	</tutorials>
+	<members>
+		<member name="offset" type="float" setter="set_offset" getter="get_offset" default="0.0">
+			The position in seconds in the nested sequence at which the clip starts. Negative values are clamped to [code]0.0[/code].
+		</member>
+		<member name="sequence" type="Sequence" setter="set_sequence" getter="get_sequence">
+			The sequence to play inside the parent. It must not contain the parent sequence, directly or through other sequences: a [SequencePlayer] refuses to use a sequence that leads back to itself.
+		</member>
+		<member name="speed" type="float" setter="set_speed" getter="get_speed" default="1.0">
+			The playback speed of the nested sequence relative to the parent. [code]2.0[/code] plays it twice as fast. Values below [code]0.001[/code] are clamped to [code]0.001[/code].
+		</member>
+	</members>
+</class>

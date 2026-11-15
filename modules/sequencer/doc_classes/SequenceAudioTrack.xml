@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="SequenceAudioTrack" inherits="SequenceTrack" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		A track that plays audio through an audio player node.
+	</brief_description>
+	<description>
+		A track of [SequenceAudioClip]s played through the audio player node at [member player]. Clips of this track must not overlap.
+		While a clip is active during playback, the player node plays the clip's stream, started at the clip's local time. The stream is left alone during continuous playback and re-seeked only if it drifts more than 50 ms from the sequence. Its [code]pitch_scale[/code] follows the effective playback rate of the clip (the [member SequencePlayer.speed_scale], the engine time scale, and the speeds of enclosing [SequenceSubSequenceClip]s), so audio stays in sync at any speed; a rate of 0 pauses it. Audio starts only during playback, not while seeking.
+		The player node's stream, volume and pitch are restored, and the streams started by the sequence are stopped, when the [SequencePlayer] stops, finishes or leaves the tree.
+		If the node cannot be found or is not an audio player, or a clip has no stream, the clip is skipped and the [SequencePlayer] reports a configuration warning.
+	</description>
+	<tutorials>
+	</tutorials>
+	<members>
+		<member name="player" type="NodePath" setter="set_player" getter="get_player" default="NodePath(&quot;&quot;)">
+			The path to the [AudioStreamPlayer], [AudioStreamPlayer2D] or [AudioStreamPlayer3D] that plays this track's clips, relative to the [member SequencePlayer.root_node] of the player.
+		</member>
+	</members>
+</class>

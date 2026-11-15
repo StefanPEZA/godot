@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="SequenceEventTrack" inherits="SequenceTrack" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		A track of named events fired at specific times.
+	</brief_description>
+	<description>
+		A track that holds keyed events instead of clips. Each key has a time in seconds, a name and an array of arguments. When playback crosses a key, the [SequencePlayer] emits [signal SequencePlayer.event] with the key's name and arguments. Keys are kept sorted by time (keys at the same time keep their insertion order).
+		Playback covers the half-open time range [code](previous time, current time[rb][/code], so every key is emitted exactly once: a key at exactly the previous time was emitted by the previous step, and a key at the current time is emitted now. A key at time [code]0.0[/code] is emitted when playback starts at the beginning. Keys of nested sequences are emitted too, at the time they map to in the player's timeline, and only if that time lies inside the [SequenceSubSequenceClip]. Keys of all event tracks that are crossed in one step are emitted in time order; keys at the same time are emitted in track order.
+		Events do not fire in the editor. A seek fires events only if requested and only when moving forward; see [method SequencePlayer.seek].
+		The [member SequenceTrack.clips] property is not used by this class and is hidden in the editor; [method SequenceTrack.add_clip] always fails.
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="add_key">
+			<return type="int" />
+			<param index="0" name="time" type="float" />
+			<param index="1" name="name" type="StringName" />
+			<param index="2" name="args" type="Array" default="[]" />
+			<description>
+				Adds a key at [param time] (in seconds, clamped to be at least [code]0.0[/code]) that emits [param name] with [param args]. Returns the index the key was inserted at, which is its position in time order.
+			</description>
+		</method>
+		<method name="get_key_args" qualifiers="const">
+			<return type="Array" />
+			<param index="0" name="index" type="int" />
+			<description>
+				Returns the arguments of the key at [param index], or an empty array if the index is out of range.
+			</description>
+		</method>
+		<method name="get_key_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				Returns the number of keys in the track.
+			</description>
+		</method>
+		<method name="get_key_name" qualifiers="const">
+			<return type="StringName" />
+			<param index="0" name="index" type="int" />
+			<description>
+				Returns the event name of the key at [param index], or an empty [StringName] if the index is out of range.
+			</description>
+		</method>
+		<method name="get_key_time" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="index" type="int" />
+			<description>
+				Returns the time in seconds of the key at [param index], or [code]0.0[/code] if the index is out of range.
+			</description>
+		</method>
+		<method name="remove_key">
+			<return type="void" />
+			<param index="0" name="index" type="int" />
+			<description>
+				Removes the key at [param index]. Fails with an error if the index is out of range.
+			</description>
+		</method>
+	</methods>
+	<members>
+		<member name="keys" type="Array" setter="set_keys" getter="get_keys" default="[]">
+			The keys of the track as an array of dictionaries, each with a [code]"time"[/code] ([float], in seconds), a [code]"name"[/code] ([StringName]) and an [code]"args"[/code] ([Array]) entry. This is the storage form; use [method add_key] to add keys one at a time. Setting it sorts the keys by time and skips entries that are not dictionaries with an error.
+		</member>
+	</members>
+</class>

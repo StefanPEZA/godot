@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="SequenceAnimationClip" inherits="SequenceClip" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		A clip that plays an animation of an [AnimationMixer].
+	</brief_description>
+	<description>
+		A clip for a [SequenceAnimationTrack]. While the clip is active, the animation named [member animation] is played at the position [code]offset + (t - start) * speed[/code], where [code]t[/code] is the time on the sequence's timeline. If the animation loops, that position wraps around the animation's length; otherwise it is clamped, so the last frame is held and the clip lands exactly on its last frame.
+		The clip's weight is [code]min(ramp_in, ramp_out, 1)[/code], where [code]ramp_in = (t - start) / blend_in[/code] and [code]ramp_out = (end - t) / blend_out[/code]. A blend time of [code]0.0[/code] means no ramp. Where two clips of a track overlap, they crossfade instead; see [SequenceAnimationTrack].
+	</description>
+	<tutorials>
+	</tutorials>
+	<members>
+		<member name="animation" type="StringName" setter="set_animation" getter="get_animation" default="&amp;&quot;&quot;">
+			The name of the animation to play, looked up in the animation libraries of the track's [member SequenceAnimationTrack.mixer]. If it does not exist, the clip is skipped and the [SequencePlayer] reports a configuration warning.
+		</member>
+		<member name="blend_in" type="float" setter="set_blend_in" getter="get_blend_in" default="0.0">
+			The time in seconds over which the clip's weight ramps up from 0 to 1 after it starts. [code]0.0[/code] means the clip starts at full weight. Negative values are clamped to [code]0.0[/code].
+		</member>
+		<member name="blend_out" type="float" setter="set_blend_out" getter="get_blend_out" default="0.0">
+			The time in seconds over which the clip's weight ramps down from 1 to 0 before it ends. [code]0.0[/code] means the clip ends at full weight. Negative values are clamped to [code]0.0[/code].
+		</member>
+		<member name="offset" type="float" setter="set_offset" getter="get_offset" default="0.0">
+			The position in seconds in the animation at which the clip starts. Negative values are clamped to [code]0.0[/code].
+		</member>
+		<member name="speed" type="float" setter="set_speed" getter="get_speed" default="1.0">
+			The playback speed of the animation relative to the sequence. [code]2.0[/code] plays it twice as fast. Values below [code]0.001[/code] are clamped to [code]0.001[/code].
+		</member>
+	</members>
+</class>
