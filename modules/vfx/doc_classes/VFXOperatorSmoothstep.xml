@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="VFXOperatorSmoothstep" inherits="VFXOperatorTyped" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		An operator that smoothly steps from 0 to 1 between two edges.
+	</brief_description>
+	<description>
+		Outputs [code]result[/code]: 0 where the input [code]x[/code], which must be connected, is below [code]edge0[/code] (default [code]0[/code]), 1 where it is above [code]edge1[/code] (default [code]1[/code]), and a smooth Hermite curve in between. The result is undefined if [code]edge0[/code] is not smaller than [code]edge1[/code].
+	</description>
+	<tutorials>
+	</tutorials>
+</class>

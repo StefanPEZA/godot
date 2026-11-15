@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="VFXOperatorBinary" inherits="VFXOperatorTyped" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		An operator that combines two values with an operation.
+	</brief_description>
+	<description>
+		Combines its inputs [code]a[/code] (default [code]0[/code]) and [code]b[/code] (default [code]1[/code]) into [code]result[/code] with the [member operation], for a vector component by component. The name of the operator is the name of the operation. A float linked to an input of a vector type is applied to every component.
+		The expressions are [code](a + b)[/code], [code](a - b)[/code], [code](a * b)[/code], [code](a / b)[/code], [code]min(a, b)[/code], [code]max(a, b)[/code], [code]pow(a, b)[/code], [code]mod(a, b)[/code] and [code]step(a, b)[/code] (0 where [code]b[/code] is below [code]a[/code], else 1). Changing the [member operation] or the [member VFXOperatorTyped.type] keeps the constants of the inputs.
+	</description>
+	<tutorials>
+	</tutorials>
+	<members>
+		<member name="operation" type="int" setter="set_operation" getter="get_operation" enum="VFXOperatorBinary.Operation" default="0">
+			The operation applied to [code]a[/code] and [code]b[/code].
+		</member>
+	</members>
+	<constants>
+		<constant name="OPERATION_ADD" value="0" enum="Operation">
+			[code]a + b[/code].
+		</constant>
+		<constant name="OPERATION_SUBTRACT" value="1" enum="Operation">
+			[code]a - b[/code].
+		</constant>
+		<constant name="OPERATION_MULTIPLY" value="2" enum="Operation">
+			[code]a * b[/code].
+		</constant>
+		<constant name="OPERATION_DIVIDE" value="3" enum="Operation">
+			[code]a / b[/code]. A zero [code]b[/code] gives an infinite or undefined result, as in the shader.
+		</constant>
+		<constant name="OPERATION_MIN" value="4" enum="Operation">
+			The smaller of [code]a[/code] and [code]b[/code].
+		</constant>
+		<constant name="OPERATION_MAX" value="5" enum="Operation">
+			The larger of [code]a[/code] and [code]b[/code].
+		</constant>
+		<constant name="OPERATION_POWER" value="6" enum="Operation">
+			[code]a[/code] raised to the power [code]b[/code]. The result is undefined for a negative [code]a[/code].
+		</constant>
+		<constant name="OPERATION_MODULO" value="7" enum="Operation">
+			The remainder of [code]a / b[/code], with the sign of [code]b[/code] (the shader's [code]mod()[/code]).
+		</constant>
+		<constant name="OPERATION_STEP" value="8" enum="Operation">
+			0 where [code]b[/code] is smaller than [code]a[/code], else 1.
+		</constant>
+	</constants>
+</class>

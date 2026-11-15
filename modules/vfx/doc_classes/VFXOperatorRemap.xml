@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="VFXOperatorRemap" inherits="VFXOperatorTyped" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		An operator that moves a value from one range to another.
+	</brief_description>
+	<description>
+		Moves [code]x[/code], which must be connected, from the range [code]in_min[/code] (default [code]0[/code]) to [code]in_max[/code] (default [code]1[/code]) to the range [code]out_min[/code] (default [code]0[/code]) to [code]out_max[/code] (default [code]1[/code]) and outputs it as [code]result[/code]. The value is not clamped: an input outside its range lands outside the output range.
+		An empty input range ([code]in_min[/code] equal to [code]in_max[/code]) gives [code]out_min[/code], where a division by zero would give an infinite or undefined value. For a vector the check is made for each component.
+	</description>
+	<tutorials>
+	</tutorials>
+</class>

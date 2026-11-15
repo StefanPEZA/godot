@@ -109,6 +109,13 @@ bool VFXEditor::is_part_of_system(const Object *p_object) const {
 				}
 			}
 		}
+		if (Object::cast_to<VFXOperator>(p_object)) {
+			for (const int id : emitter->get_operator_ids()) {
+				if (p_object == emitter->get_operator(id).ptr()) {
+					return true;
+				}
+			}
+		}
 	}
 	return false;
 }
@@ -332,6 +339,12 @@ void VFXEditor::_block_selected(const Ref<VFXBlock> &p_block) {
 	}
 }
 
+void VFXEditor::_operator_selected(const Ref<VFXOperator> &p_operator) {
+	if (p_operator.is_valid()) {
+		_inspect_part(p_operator.ptr());
+	}
+}
+
 void VFXEditor::_emitter_selected(int p_index) {
 	if (system.is_valid() && p_index >= 0 && p_index < system->get_emitter_count()) {
 		_inspect_part(system->get_emitter(p_index).ptr());
@@ -444,7 +457,8 @@ void VFXEditor::_restart_timeout() {
 void VFXEditor::bind_block_property(const Ref<VFXBlock> &p_block, const StringName &p_property, const StringName &p_parameter) {
 	ERR_FAIL_COND(p_block.is_null());
 	ERR_FAIL_COND(p_property == StringName() || p_parameter == StringName());
-	if (p_block->get_binding(p_property) == p_parameter) {
+	const bool linked = p_block->is_linked(p_property);
+	if (p_block->get_binding(p_property) == p_parameter && !linked) {
 		return;
 	}
 	// A block of the edited system shares its history; any other block has its own.
@@ -453,7 +467,29 @@ void VFXEditor::bind_block_property(const Ref<VFXBlock> &p_block, const StringNa
 	undo_redo->add_do_method(p_block.ptr(), "bind_property", p_property, p_parameter);
 	// The whole set: the bindings keep their order.
 	undo_redo->add_undo_method(p_block.ptr(), "set_bindings", p_block->get_bindings());
+	// A property is never both linked and bound: the binding replaces the link.
+	if (linked) {
+		undo_redo->add_do_method(p_block.ptr(), "unlink_property", p_property);
+		undo_redo->add_undo_method(p_block.ptr(), "set_links", p_block->get_links());
+	}
 	undo_redo->commit_action();
+}
+
+void VFXEditor::unlink_block_property(const Ref<VFXBlock> &p_block, const StringName &p_property) {
+	ERR_FAIL_COND(p_block.is_null());
+	ERR_FAIL_COND(system.is_null());
+	// The block's place in the system, for the graph's action.
+	for (int i = 0; i < system->get_emitter_count(); i++) {
+		const Ref<VFXEmitter> emitter = system->get_emitter(i);
+		for (const VFXBlock::Stage stage : { VFXBlock::STAGE_INIT, VFXBlock::STAGE_UPDATE }) {
+			const int index = emitter->get_blocks(stage).find(p_block);
+			if (index != -1) {
+				graph->unlink_block_property(i, stage, index, p_property);
+				return;
+			}
+		}
+	}
+	ERR_FAIL_MSG("The block is not part of the edited system.");
 }
 
 void VFXEditor::unbind_block_property(const Ref<VFXBlock> &p_block, const StringName &p_property) {
@@ -538,6 +574,7 @@ void VFXEditor::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("stop_scene_preview"), &VFXEditor::stop_scene_preview);
 	ClassDB::bind_method(D_METHOD("bind_block_property", "block", "property", "parameter"), &VFXEditor::bind_block_property);
 	ClassDB::bind_method(D_METHOD("unbind_block_property", "block", "property"), &VFXEditor::unbind_block_property);
+	ClassDB::bind_method(D_METHOD("unlink_block_property", "block", "property"), &VFXEditor::unlink_block_property);
 	ClassDB::bind_method(D_METHOD("show_generated_shader", "emitter"), &VFXEditor::show_generated_shader, DEFVAL(-1));
 	ClassDB::bind_method(D_METHOD("get_generated_shader_text"), &VFXEditor::get_generated_shader_text);
 	ClassDB::bind_method(D_METHOD("get_generated_shader_errors"), &VFXEditor::get_generated_shader_errors);
@@ -609,6 +646,7 @@ VFXEditor::VFXEditor() {
 	graph = memnew(VFXGraph);
 	graph->set_stretch_ratio(3.0);
 	graph->connect(SNAME("block_selected"), callable_mp(this, &VFXEditor::_block_selected));
+	graph->connect(SNAME("operator_selected"), callable_mp(this, &VFXEditor::_operator_selected));
 	graph->connect(SNAME("emitter_selected"), callable_mp(this, &VFXEditor::_emitter_selected));
 	graph->connect(SNAME("output_selected"), callable_mp(this, &VFXEditor::_output_selected));
 	graph->connect(SNAME("selection_changed"), callable_mp(this, &VFXEditor::_update_toolbar));

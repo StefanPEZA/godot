@@ -37,11 +37,35 @@
 				Returns the name of the block as the editor shows it and as errors name it, for example [code]"Position Shape"[/code] or [code]"Color Over Life"[/code].
 			</description>
 		</method>
+		<method name="is_linked" qualifiers="const">
+			<return type="bool" />
+			<param index="0" name="property" type="StringName" />
+			<description>
+				Returns [code]true[/code] if [param property] is linked to the output of an operator, see [method link_property].
+			</description>
+		</method>
+		<method name="link_property">
+			<return type="void" />
+			<param index="0" name="property" type="StringName" />
+			<param index="1" name="operator" type="int" />
+			<param index="2" name="output" type="StringName" />
+			<description>
+				Links [param property] to the output port [param output] of the operator with the id [param operator] (at least 1) in the same emitter, so the property reads the value of the operator instead of holding a constant. An earlier link of the same property is replaced and keeps its position. Linking the property it already has is not an edit. A name that is empty, or an id below 1, is an error. Emits [signal Resource.changed].
+				A property that is both linked and bound reads the link.
+			</description>
+		</method>
 		<method name="unbind_property">
 			<return type="void" />
 			<param index="0" name="property" type="StringName" />
 			<description>
 				Removes the binding of [param property], if there is one. The property uses its own constant again.
+			</description>
+		</method>
+		<method name="unlink_property">
+			<return type="void" />
+			<param index="0" name="property" type="StringName" />
+			<description>
+				Removes the link of [param property], if there is one. The property uses its own constant again.
 			</description>
 		</method>
 	</methods>
@@ -51,6 +75,9 @@
 		</member>
 		<member name="enabled" type="bool" setter="set_enabled" getter="is_enabled" default="true">
 			If [code]false[/code], the block generates no code, as if it were not in the list. Its bindings are not checked either.
+		</member>
+		<member name="links" type="Dictionary" setter="set_links" getter="get_links" default="{}">
+			The links of the block as a dictionary from property names ([StringName]) to pairs [code][operator id, output port name][/code], in the order the links were made. This is the saved form of the links and is not shown in the Inspector; use [method link_property] and [method unlink_property]. An entry that is not a property name mapped to such a pair, with an id of at least 1 and a non-empty port name, is skipped with an error. A linked property stays visible in the Inspector, like a bound one.
 		</member>
 	</members>
 	<constants>

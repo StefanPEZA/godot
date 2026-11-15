@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="VFXOperatorTime" inherits="VFXOperator" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		An operator that outputs the time of the effect and the duration of the frame.
+	</brief_description>
+	<description>
+		Has two [constant VFXOperator.PORT_FLOAT] outputs: [code]time[/code], the time in seconds the engine's particle shader calls [code]TIME[/code], and [code]delta[/code], the time of the frame in seconds ([code]DELTA[/code]). It has no inputs and is available in both stages.
+	</description>
+	<tutorials>
+	</tutorials>
+</class>

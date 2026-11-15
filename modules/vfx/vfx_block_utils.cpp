@@ -37,6 +37,28 @@
 
 namespace VFXBlockUtils {
 
+// Uses vfx_hash() of the compiler's prologue.
+const char *const NOISE_FUNCTIONS =
+		"float vfx_noise_corner(ivec3 p_cell) {\n"
+		"\tuint h = vfx_hash(uint(p_cell.x) * uint(1973) + uint(p_cell.y) * uint(9277) + uint(p_cell.z) * uint(26699) + uint(13));\n"
+		"\treturn float(h % uint(16777216)) / 16777216.0;\n"
+		"}\n"
+		"\n"
+		"float vfx_noise(vec3 p_position) {\n"
+		"\tivec3 cell = ivec3(floor(p_position));\n"
+		"\tvec3 f = fract(p_position);\n"
+		"\tf = f * f * (3.0 - 2.0 * f);\n"
+		"\tfloat x00 = mix(vfx_noise_corner(cell), vfx_noise_corner(cell + ivec3(1, 0, 0)), f.x);\n"
+		"\tfloat x10 = mix(vfx_noise_corner(cell + ivec3(0, 1, 0)), vfx_noise_corner(cell + ivec3(1, 1, 0)), f.x);\n"
+		"\tfloat x01 = mix(vfx_noise_corner(cell + ivec3(0, 0, 1)), vfx_noise_corner(cell + ivec3(1, 0, 1)), f.x);\n"
+		"\tfloat x11 = mix(vfx_noise_corner(cell + ivec3(0, 1, 1)), vfx_noise_corner(cell + ivec3(1, 1, 1)), f.x);\n"
+		"\treturn mix(mix(x00, x10, f.y), mix(x01, x11, f.y), f.z) * 2.0 - 1.0;\n"
+		"}\n";
+
+String noise_vector(const String &p_field) {
+	return "vec3(vfx_noise(" + p_field + "), vfx_noise(" + p_field + " + vec3(31.416, 47.853, 12.793)), vfx_noise(" + p_field + " + vec3(93.17, 17.4, 61.3)))";
+}
+
 String float_literal(double p_value) {
 	if (!Math::is_finite(p_value)) {
 		return "0.0";
@@ -88,9 +110,75 @@ String sample_gradient(VFXCodeBuilder &p_builder, const String &p_sampler, const
 }
 
 void hide_unless_bound(const VFXBlock *p_block, PropertyInfo &p_property, bool p_used) {
-	if (!p_used && p_block->get_binding(p_property.name) == StringName()) {
+	if (!p_used && p_block->get_binding(p_property.name) == StringName() && !p_block->is_linked(p_property.name)) {
 		p_property.usage &= ~PROPERTY_USAGE_EDITOR;
 	}
+}
+
+bool is_name(const Variant &p_value) {
+	const Variant::Type type = p_value.get_type();
+	return type == Variant::STRING || type == Variant::STRING_NAME;
+}
+
+// An entry of a links Dictionary: a name mapped to [operator id >= 1, output port name].
+static bool parse_link(const Variant &p_key, const Variant &p_value, StringName &r_name, int &r_operator, StringName &r_output) {
+	if (!is_name(p_key) || p_value.get_type() != Variant::ARRAY) {
+		return false;
+	}
+	const Array pair = p_value;
+	if (pair.size() != 2 || pair[0].get_type() != Variant::INT || !is_name(pair[1])) {
+		return false;
+	}
+	r_name = p_key;
+	r_operator = pair[0];
+	r_output = pair[1];
+	return r_name != StringName() && r_operator >= 1 && r_output != StringName();
+}
+
+static Array make_link(int p_operator, const StringName &p_output) {
+	Array link;
+	link.push_back(p_operator);
+	link.push_back(p_output);
+	return link;
+}
+
+bool set_link(Dictionary &r_links, const StringName &p_name, int p_operator, const StringName &p_output) {
+	ERR_FAIL_COND_V_MSG(p_name == StringName(), false, "The name of a link cannot be empty.");
+	ERR_FAIL_COND_V_MSG(p_operator < 1, false, "An operator id is at least 1.");
+	ERR_FAIL_COND_V_MSG(p_output == StringName(), false, "The output port name cannot be empty.");
+	int operator_id = 0;
+	StringName output;
+	if (get_link(r_links, p_name, operator_id, output) && operator_id == p_operator && output == p_output) {
+		return false;
+	}
+	r_links[p_name] = make_link(p_operator, p_output);
+	return true;
+}
+
+bool get_link(const Dictionary &p_links, const StringName &p_name, int &r_operator, StringName &r_output) {
+	const Variant *value = p_links.getptr(p_name);
+	if (!value) {
+		return false;
+	}
+	StringName name;
+	return parse_link(String(p_name), *value, name, r_operator, r_output);
+}
+
+bool replace_links(Dictionary &r_links, const Dictionary &p_links, const char *p_kind) {
+	const Array old_names = r_links.keys();
+	r_links.clear();
+	for (const KeyValue<Variant, Variant> &entry : p_links) {
+		StringName name;
+		int operator_id = 0;
+		StringName output;
+		ERR_CONTINUE_MSG(!parse_link(entry.key, entry.value, name, operator_id, output), vformat("A link must map a %s name to [operator id, output port name] with an id of at least 1.", p_kind));
+		r_links[name] = make_link(operator_id, output);
+	}
+	bool same_names = old_names.size() == r_links.size();
+	for (int i = 0; same_names && i < old_names.size(); i++) {
+		same_names = r_links.has(old_names[i]);
+	}
+	return !same_names;
 }
 
 Ref<GradientTexture1D> make_gradient_texture() {

@@ -46,6 +46,7 @@ class GPUParticles3D;
 // It follows edits of the system as they happen. The nodes are rebuilt only when the emitter list
 // changes (and even then the node of an emitter that stays is kept); any other edit updates them
 // in place. A recompile (`shaders_changed`) refreshes the parameter values the new shaders read.
+// An operator constant edit (`operator_constant_changed`) only writes the uniforms that read it.
 class VFXInstance3D : public Node3D {
 	GDCLASS(VFXInstance3D, Node3D);
 
@@ -55,6 +56,8 @@ class VFXInstance3D : public Node3D {
 		Ref<ShaderMaterial> material;
 		// The parameters the material's shader reads, as of the last good compile seen.
 		LocalVector<VFXSystem::UsedParameter> parameters;
+		// The operator constants it reads, taken with `parameters`.
+		LocalVector<VFXUsedConstant> constants;
 		// The rate needs more particles than the capacity, and that has been warned about.
 		bool rate_warned = false;
 		// The particles the last advance() injected for the emitter's bursts.
@@ -161,6 +164,13 @@ class VFXInstance3D : public Node3D {
 	// compiled with); a material that already has a value keeps it.
 	void _write_parameter(EmitterNode &p_entry, const VFXSystem::UsedParameter &p_parameter, bool p_new);
 	void _write_parameter_everywhere(const StringName &p_name);
+	// Writes the operator constant to the material, as the type it was compiled with: the live value
+	// while the emitter still has the operator and its input, else the snapshot's (the latest value
+	// it had while the operator was there). Set only if it differs.
+	void _write_constant(EmitterNode &p_entry, const VFXUsedConstant &p_constant);
+	// Writes the constants that read the input to the materials of the emitter. Asks the system for
+	// nothing, so it can never compile (nor re-enter this instance through `shaders_changed`).
+	void _operator_constant_changed(const Ref<VFXEmitter> &p_emitter, int p_operator, const StringName &p_port);
 	Variant _parameter_texture(const StringName &p_name, VFXSystem::ParameterType p_type, const Variant &p_value, bool p_live);
 	void _prune_overrides();
 	void _prune_parameter_textures();

@@ -42,10 +42,14 @@ class PopupMenu;
 // An Inspector property of a VFXBlock that can be bound to a system parameter: its usual editor
 // with a "bind" menu beside it that lists the parameters of a fitting type and "Unbind". While
 // bound, the usual editor gives way to the parameter's name, read-only, and the property shows no
-// revert arrow and no key button (they would act on the hidden constant). It follows the block's
-// bindings by itself (bind, unbind, undo, and a parameter of the dock's system renamed, removed or
-// retyped; it listens to whichever system the dock edits). A vector (laid out horizontally, the
-// editor's default) takes the full width under the property's name, so its fields stay readable.
+// revert arrow and no key button (they would act on the hidden constant). A property linked to an
+// operator output (numbers, vectors and colours) shows "Linked: <operator>" the same way; the link
+// wins over a binding, as in the compiler. Its menu then has "Unlink", and binding it replaces the
+// link (one action each). It follows the block's bindings and links by itself
+// (bind, unbind, link, unlink, undo, a parameter of the dock's system renamed, removed or retyped,
+// an operator renamed by its settings or removed; it listens to whichever system the dock edits).
+// A vector (laid out horizontally, the editor's default) takes the full width under the
+// property's name, so its fields stay readable.
 class VFXBindingProperty : public EditorProperty {
 	GDCLASS(VFXBindingProperty, EditorProperty);
 
@@ -59,7 +63,11 @@ class VFXBindingProperty : public EditorProperty {
 	String hint_string;
 	StringName shown_binding;
 	bool shown = false;
-	bool is_bound = false; // As shown.
+	// A number, vector or colour: it can be linked to an operator output.
+	bool linkable = false;
+	// As shown: the usual editor gives way to the binding or the link (read-only, no key button).
+	bool editor_replaced = false;
+	bool is_linked = false;
 	// The system whose `changed` this property listens to: the dock's, as of the last change.
 	ObjectID connected_system;
 	// What the Inspector asked for; while bound, the property is read-only and not keyed anyway.
@@ -68,6 +76,9 @@ class VFXBindingProperty : public EditorProperty {
 	bool applying_bound_state = false;
 
 	Ref<VFXSystem> _get_system() const;
+	// The text shown for a link to the operator `p_operator` of the block's emitter; `r_valid` is
+	// false if the emitter has no such operator.
+	String _get_link_text(const VFXBlock *p_block, int p_operator, bool &r_valid) const;
 	// Listens to the dock's current system (and no other).
 	void _follow_dock_system();
 	void _disconnect_system();
@@ -94,12 +105,15 @@ public:
 	virtual void update_property() override;
 	virtual void set_keying(bool p_keying) override;
 	// `p_full_width`: the editor goes under the property's name, across the Inspector.
-	void setup(Object *p_block, EditorProperty *p_editor, Variant::Type p_type, const String &p_hint_string, ObjectID p_vfx_editor, bool p_full_width = false);
+	// `p_linkable`: the property can be linked to an operator output.
+	void setup(Object *p_block, EditorProperty *p_editor, Variant::Type p_type, const String &p_hint_string, ObjectID p_vfx_editor, bool p_full_width = false, bool p_linkable = false);
 
 	// For scripted checks: the "bind" menu (filled when it opens, or by this call) and the shown
 	// state.
 	PopupMenu *get_bind_popup();
 	bool is_bound_shown() const;
+	bool is_linked_shown() const;
+	// The parameter's name while bound, "Linked: <operator>" while linked.
 	String get_bound_text() const;
 	// Whether the revert arrow is shown.
 	bool is_revert_shown() const;

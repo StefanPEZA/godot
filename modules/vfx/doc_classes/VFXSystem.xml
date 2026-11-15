@@ -148,7 +148,7 @@
 			<param index="0" name="from" type="StringName" />
 			<param index="1" name="to" type="StringName" />
 			<description>
-				Renames the parameter [param from] to [param to] and points every binding of the blocks of every emitter at the new name. Returns [constant OK] on success (also if both names are the same), [constant ERR_DOES_NOT_EXIST] if there is no parameter [param from], [constant ERR_ALREADY_EXISTS] if [param to] is taken and [constant ERR_INVALID_PARAMETER] if it is not an identifier.
+				Renames the parameter [param from] to [param to] and points every binding of the blocks of every emitter at the new name. The operators that read the parameter by name follow too: the [VFXOperatorParameter] operator, and the operators that sample a curve or a gradient parameter. Returns [constant OK] on success (also if both names are the same), [constant ERR_DOES_NOT_EXIST] if there is no parameter [param from], [constant ERR_ALREADY_EXISTS] if [param to] is taken and [constant ERR_INVALID_PARAMETER] if it is not an identifier.
 				Overrides of the parameter on instances are not carried over to the new name: they are dropped.
 			</description>
 		</method>
@@ -203,6 +203,14 @@
 		</member>
 	</members>
 	<signals>
+		<signal name="operator_constant_changed">
+			<param index="0" name="emitter" type="VFXEmitter" />
+			<param index="1" name="operator_id" type="int" />
+			<param index="2" name="port" type="StringName" />
+			<description>
+				Emitted when a constant of an operator of [param emitter] is edited. The edit does not emit [signal Resource.changed] nor make any shader out of date: the constant is a shader uniform.
+			</description>
+		</signal>
 		<signal name="shaders_changed">
 			<description>
 				Emitted after a recompile in which at least one emitter's shader changed (its code, or the constant textures it uses) or an emitter got its first shader, and after a compile by [method get_emitter_shader] or another getter that changed a shader instances already use. A [VFXInstance3D] listens to it to refresh its materials and the values of the parameters the new shaders read. It is not emitted for a recompile that fails or changes nothing.

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="VFXOperatorMix" inherits="VFXOperatorTyped" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		An operator that blends two values.
+	</brief_description>
+	<description>
+		Outputs [code]result[/code], a blend of [code]a[/code] (default [code]0[/code]) and [code]b[/code] (default [code]1[/code]): [code]a[/code] where [code]t[/code] (default [code]0.5[/code]) is 0, [code]b[/code] where it is 1, and the values in between linearly. [code]t[/code] is not clamped, so a value outside [code]0[/code] to [code]1[/code] extrapolates.
+	</description>
+	<tutorials>
+	</tutorials>
+</class>

@@ -30,6 +30,8 @@
 
 #include "vfx_graph.h"
 
+#include "vfx_graph_operators.h"
+
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
 #include "editor/editor_string_names.h"
@@ -58,10 +60,6 @@ const Color EVENT_PORT_COLOR = Color(0.95, 0.62, 0.3);
 
 const char *CONTEXT_KEYS[VFXGraph::CONTEXT_MAX] = { "spawn", "initialize", "update", "output" };
 
-String format_number(double p_value) {
-	return String::num(p_value, 3);
-}
-
 String get_spawn_mode_name(VFXEmitter::SpawnMode p_mode) {
 	switch (p_mode) {
 		case VFXEmitter::SPAWN_RATE:
@@ -78,11 +76,6 @@ String get_spawn_mode_name(VFXEmitter::SpawnMode p_mode) {
 // key as an error: an emitter made by a script has none.)
 Variant get_position_meta(const Ref<VFXEmitter> &p_emitter) {
 	return p_emitter->has_meta(POSITION_META) ? p_emitter->get_meta(POSITION_META) : Variant();
-}
-
-String get_emitter_display_name(const Ref<VFXEmitter> &p_emitter, int p_index) {
-	const String name = p_emitter->get_emitter_name();
-	return name.is_empty() ? vformat(TTR("Emitter %d"), p_index + 1) : name;
 }
 
 } // namespace
@@ -120,6 +113,15 @@ String VFXGraph::get_output_type_name(int p_type) {
 	return String();
 }
 
+String VFXGraph::format_number(double p_value) {
+	return String::num(p_value, 3);
+}
+
+String VFXGraph::get_emitter_display_name(const Ref<VFXEmitter> &p_emitter, int p_index) {
+	const String name = p_emitter->get_emitter_name();
+	return name.is_empty() ? vformat(TTR("Emitter %d"), p_index + 1) : name;
+}
+
 // System.
 
 void VFXGraph::set_system(const Ref<VFXSystem> &p_system) {
@@ -127,15 +129,19 @@ void VFXGraph::set_system(const Ref<VFXSystem> &p_system) {
 		return;
 	}
 	const Callable on_changed = callable_mp(this, &VFXGraph::_system_changed);
+	const Callable on_constant_changed = callable_mp(this, &VFXGraph::_operator_constant_changed);
 	if (system.is_valid()) {
 		system->disconnect_changed(on_changed);
 		system->disconnect(SNAME("shaders_changed"), on_changed);
+		system->disconnect(SNAME("operator_constant_changed"), on_constant_changed);
 	}
 	system = p_system;
 	if (system.is_valid()) {
 		system->connect_changed(on_changed);
 		// A compile can change the errors.
 		system->connect(SNAME("shaders_changed"), on_changed);
+		// A constant is shown on its operator's node, rewritten in place (it is no `changed`).
+		system->connect(SNAME("operator_constant_changed"), on_constant_changed);
 	}
 	selected_block = ObjectID();
 	initial_scroll_pending = system.is_valid();
@@ -156,6 +162,10 @@ Ref<VFXSystem> VFXGraph::get_system() const {
 
 void VFXGraph::_system_changed() {
 	_queue_rebuild(false);
+}
+
+void VFXGraph::_operator_constant_changed(const Ref<VFXEmitter> &p_emitter, int p_operator, const StringName &p_port) {
+	graph_operators->update_constant_labels(p_emitter, p_operator);
 }
 
 void VFXGraph::queue_rebuild() {
@@ -214,8 +224,12 @@ String VFXGraph::_compute_signature() {
 			for (const VFXCompileError::Block &source : error.blocks) {
 				ret += vformat(":%d.%d.%d", int(source.stage), source.index, uint64_t(source.block));
 			}
+			for (const int id : error.operators) {
+				ret += vformat(":o%d", id);
+			}
 		}
 	}
+	graph_operators->append_signature(ret);
 	return ret;
 }
 
@@ -322,6 +336,7 @@ void VFXGraph::_rebuild() {
 	}
 	columns.clear();
 	block_buttons.clear();
+	graph_operators->clear();
 	if (drop_marker.row.is_valid()) {
 		_clear_drop_marker();
 	}
@@ -346,6 +361,8 @@ void VFXGraph::_rebuild() {
 				connect_node(columns[i].nodes[CONTEXT_UPDATE]->get_name(), 0, columns[target].nodes[CONTEXT_SPAWN]->get_name(), 0);
 			}
 		}
+		// The operator nodes and their links, selected again if they were.
+		graph_operators->build_nodes();
 		for (const SelectedNode &selected : selection) {
 			for (Column &column : columns) {
 				if (column.emitter == selected.emitter) {
@@ -376,6 +393,13 @@ void VFXGraph::_rebuild() {
 			select_context(i, CONTEXT_SPAWN);
 			return; // Emitted `selection_changed`.
 		}
+	}
+	// So is a new operator, once its node exists.
+	int operator_column = -1;
+	int operator_id = -1;
+	if (graph_operators->take_select_after_rebuild(operator_column, operator_id)) {
+		select_operator(operator_column, operator_id);
+		return; // Emitted `selection_changed`.
 	}
 	emit_signal(SNAME("selection_changed"));
 }
@@ -534,6 +558,21 @@ void VFXGraph::_add_block_rows(GraphNode *p_node, int p_column, VFXBlock::Stage 
 				callable_mp(this, &VFXGraph::_block_drop_data).bind(p_column, p_stage, i, row));
 		p_node->add_child(row);
 
+		// Shows or hides the block's inputs, below the row.
+		const bool expanded = expanded_blocks.has(block->get_instance_id());
+		LocalVector<VFXGraphOperators::BlockInputRow> inputs;
+		VFXGraphOperators::get_block_input_rows(block.ptr(), true, inputs);
+		Button *expand_button = memnew(Button);
+		expand_button->set_flat(true);
+		expand_button->set_button_icon(get_editor_theme_icon(expanded ? SNAME("GuiTreeArrowDown") : (is_layout_rtl() ? SNAME("GuiTreeArrowLeft") : SNAME("GuiTreeArrowRight"))));
+		expand_button->set_tooltip_text(inputs.is_empty() ? TTR("This block has no inputs an operator can feed.") : (expanded ? TTR("Hide the block's inputs (the linked ones stay).") : TTR("Show the block's inputs.")));
+		expand_button->set_accessibility_name(expanded ? TTR("Collapse Inputs") : TTR("Expand Inputs"));
+		expand_button->set_disabled(inputs.is_empty());
+		expand_button->set_focus_mode(FOCUS_ACCESSIBILITY);
+		expand_button->set_mouse_filter(MOUSE_FILTER_PASS);
+		expand_button->connect(SceneStringName(pressed), callable_mp(this, &VFXGraph::_block_expand_pressed).bind(p_column, p_stage, i));
+		row->add_child(expand_button);
+
 		TextureRect *handle = memnew(TextureRect);
 		handle->set_texture(get_editor_theme_icon(SNAME("TripleBar")));
 		handle->set_stretch_mode(TextureRect::STRETCH_KEEP_CENTERED);
@@ -578,6 +617,8 @@ void VFXGraph::_add_block_rows(GraphNode *p_node, int p_column, VFXBlock::Stage 
 		remove_button->set_mouse_filter(MOUSE_FILTER_PASS);
 		remove_button->connect(SceneStringName(pressed), callable_mp(this, &VFXGraph::_block_remove_pressed).bind(p_column, p_stage, i));
 		row->add_child(remove_button);
+
+		graph_operators->add_block_input_rows(p_node, p_column, p_stage, i, expanded);
 	}
 
 	MenuButton *add_button = memnew(MenuButton);
@@ -636,6 +677,18 @@ void VFXGraph::_add_errors(int p_column, const LocalVector<VFXCompileError> &p_e
 					add_text(CONTEXT_SPAWN, error.message);
 				}
 			} break;
+			case VFXCompileError::SOURCE_OPERATORS: {
+				// On the operators' nodes (VFXGraphOperators); the emitter's if none of them is
+				// shown.
+				const Ref<VFXEmitter> emitter = _get_emitter(p_column);
+				bool shown = false;
+				for (const int id : error.operators) {
+					shown = shown || (emitter.is_valid() && emitter->has_operator(id));
+				}
+				if (!shown) {
+					add_text(CONTEXT_SPAWN, error.message);
+				}
+			} break;
 			default: {
 				// Event links, attribute space, the shader as a whole: the emitter's.
 				add_text(CONTEXT_SPAWN, error.message);
@@ -682,6 +735,8 @@ void VFXGraph::_apply_initial_scroll() {
 	for (const Column &column : columns) {
 		top_left = top_left.min(column.origin);
 	}
+	// Operator nodes with a saved position may stand anywhere.
+	top_left = graph_operators->get_top_left(top_left);
 	float toolbar_bottom = 0.0;
 	const Control *toolbar_panel = Object::cast_to<Control>(get_menu_hbox()->get_parent());
 	if (toolbar_panel && toolbar_panel->is_visible()) {
@@ -709,6 +764,7 @@ void VFXGraph::_layout() {
 	for (uint32_t i = 0; i < columns.size(); i++) {
 		_layout_column(i);
 	}
+	graph_operators->layout();
 	updating = was_updating;
 	queue_redraw();
 }
@@ -831,14 +887,29 @@ void VFXGraph::_commit_positions() {
 			}
 		}
 	}
-	if (moved.is_empty()) {
+	// And the operator nodes dragged (alone, or selected with a node of a column): one action.
+	LocalVector<VFXGraphOperators::PositionChange> operator_moves;
+	graph_operators->take_moved_nodes(operator_moves);
+	if (moved.is_empty() && operator_moves.is_empty()) {
 		return;
 	}
-	EditorUndoRedoManager *undo_redo = vfx_begin_action(moved.size() == 1 ? TTR("Move VFX Emitter") : TTR("Move VFX Emitters"), system.ptr());
+	String action;
+	if (operator_moves.is_empty()) {
+		action = moved.size() == 1 ? TTR("Move VFX Emitter") : TTR("Move VFX Emitters");
+	} else if (moved.is_empty()) {
+		action = operator_moves.size() == 1 ? TTR("Move VFX Operator") : TTR("Move VFX Operators");
+	} else {
+		action = TTR("Move VFX Nodes");
+	}
+	EditorUndoRedoManager *undo_redo = vfx_begin_action(action, system.ptr());
 	for (const Move &move : moved) {
 		// No metadata yet: undo removes it again (setting null removes metadata).
 		undo_redo->add_do_method(move.emitter.ptr(), "set_meta", POSITION_META, move.position);
 		undo_redo->add_undo_method(move.emitter.ptr(), "set_meta", POSITION_META, get_position_meta(move.emitter));
+	}
+	for (const VFXGraphOperators::PositionChange &move : operator_moves) {
+		undo_redo->add_do_method(move.op.ptr(), "set_meta", POSITION_META, move.position);
+		undo_redo->add_undo_method(move.op.ptr(), "set_meta", POSITION_META, move.old_position);
 	}
 	// Metadata does not emit `changed`: the graph follows undo and redo by itself.
 	undo_redo->add_do_method(this, "queue_rebuild");
@@ -854,6 +925,7 @@ void VFXGraph::set_emitter_position(int p_index, const Vector2 &p_position) {
 	const bool was_updating = updating;
 	updating = true;
 	_layout_column(p_index);
+	graph_operators->layout();
 	updating = was_updating;
 	queue_redraw();
 	_commit_positions();
@@ -862,6 +934,71 @@ void VFXGraph::set_emitter_position(int p_index, const Vector2 &p_position) {
 Vector2 VFXGraph::get_emitter_position(int p_index) const {
 	ERR_FAIL_INDEX_V(p_index, int(columns.size()), Vector2());
 	return columns[p_index].origin;
+}
+
+// Operators (VFXGraphOperators makes the actions).
+
+int VFXGraph::add_operator(int p_emitter, const StringName &p_class, const Vector2 &p_position) {
+	ERR_FAIL_COND_V(system.is_null(), -1);
+	ERR_FAIL_INDEX_V(p_emitter, system->get_emitter_count(), -1);
+	return graph_operators->add_operator(p_emitter, p_class, p_position);
+}
+
+void VFXGraph::remove_operators(int p_emitter, const PackedInt32Array &p_ids) {
+	ERR_FAIL_COND(system.is_null());
+	ERR_FAIL_INDEX(p_emitter, system->get_emitter_count());
+	graph_operators->remove_operators(p_emitter, p_ids);
+}
+
+void VFXGraph::connect_operators(int p_emitter, int p_from, const StringName &p_from_port, int p_to, const StringName &p_to_port) {
+	ERR_FAIL_COND(system.is_null());
+	ERR_FAIL_INDEX(p_emitter, system->get_emitter_count());
+	graph_operators->connect_operators(p_emitter, p_from, p_from_port, p_to, p_to_port);
+}
+
+void VFXGraph::disconnect_operator_input(int p_emitter, int p_operator, const StringName &p_port) {
+	ERR_FAIL_COND(system.is_null());
+	ERR_FAIL_INDEX(p_emitter, system->get_emitter_count());
+	graph_operators->disconnect_operator_input(p_emitter, p_operator, p_port);
+}
+
+void VFXGraph::link_block_property(int p_emitter, int p_stage, int p_block, const StringName &p_property, int p_from, const StringName &p_from_port) {
+	ERR_FAIL_COND(system.is_null());
+	ERR_FAIL_INDEX(p_emitter, system->get_emitter_count());
+	graph_operators->link_block_property(p_emitter, p_stage, p_block, p_property, p_from, p_from_port);
+}
+
+void VFXGraph::unlink_block_property(int p_emitter, int p_stage, int p_block, const StringName &p_property) {
+	ERR_FAIL_COND(system.is_null());
+	ERR_FAIL_INDEX(p_emitter, system->get_emitter_count());
+	graph_operators->unlink_block_property(p_emitter, p_stage, p_block, p_property);
+}
+
+void VFXGraph::set_operator_position(int p_emitter, int p_operator, const Vector2 &p_position) {
+	ERR_FAIL_COND(system.is_null());
+	ERR_FAIL_INDEX(p_emitter, system->get_emitter_count());
+	graph_operators->set_operator_position(p_emitter, p_operator, p_position);
+}
+
+Vector2 VFXGraph::get_operator_position(int p_emitter, int p_operator) const {
+	ERR_FAIL_COND_V(system.is_null(), Vector2());
+	ERR_FAIL_INDEX_V(p_emitter, system->get_emitter_count(), Vector2());
+	return graph_operators->get_operator_position(p_emitter, p_operator);
+}
+
+bool VFXGraph::can_connect(int p_emitter, int p_from, const StringName &p_from_port, int p_to, const StringName &p_to_port) const {
+	if (system.is_null() || p_emitter < 0 || p_emitter >= system->get_emitter_count()) {
+		return false;
+	}
+	return graph_operators->can_connect(p_emitter, p_from, p_from_port, p_to, p_to_port);
+}
+
+PackedStringArray VFXGraph::get_operator_classes() const {
+	return VFXGraphOperators::get_operator_classes();
+}
+
+PopupMenu *VFXGraph::get_add_operator_menu() {
+	return graph_operators->get_add_menu();
 }
 
 // Input from the graph.
@@ -882,6 +1019,8 @@ void VFXGraph::_node_moved(int p_column, int p_context) {
 			column.nodes[c]->set_position_offset(column.origin * EDSCALE + column.offsets[c]);
 		}
 	}
+	// And the operator nodes that stand at their default place, beside it.
+	graph_operators->layout();
 	updating = was_updating;
 	queue_redraw();
 }
@@ -896,6 +1035,18 @@ void VFXGraph::_node_selected(Node *p_node) {
 	}
 	int column = -1;
 	Context context = CONTEXT_SPAWN;
+	int operator_id = -1;
+	if (graph_operators->find_operator_node(p_node->get_name(), column, operator_id)) {
+		selected_block = ObjectID();
+		_update_block_highlight();
+		const Ref<VFXEmitter> emitter = _get_emitter(column);
+		const Ref<VFXOperator> op = emitter.is_valid() ? emitter->get_operator(operator_id) : Ref<VFXOperator>();
+		if (op.is_valid()) {
+			emit_signal(SNAME("operator_selected"), op);
+		}
+		emit_signal(SNAME("selection_changed"));
+		return;
+	}
 	if (!_find_node(p_node->get_name(), column, context)) {
 		return;
 	}
@@ -931,6 +1082,10 @@ void VFXGraph::_node_deselected(Node *p_node) {
 }
 
 bool VFXGraph::is_node_hover_valid(const StringName &p_from, int p_from_port, const StringName &p_to, int p_to_port) {
+	if (graph_operators->is_operator_connection(p_from, p_from_port, p_to, p_to_port)) {
+		// Within an emitter, of types that convert, closing no cycle.
+		return graph_operators->is_hover_valid(p_from, p_from_port, p_to, p_to_port);
+	}
 	int from_column = -1;
 	int to_column = -1;
 	Context from_context = CONTEXT_SPAWN;
@@ -943,6 +1098,11 @@ bool VFXGraph::is_node_hover_valid(const StringName &p_from, int p_from_port, co
 }
 
 void VFXGraph::_connection_request(const StringName &p_from, int p_from_port, const StringName &p_to, int p_to_port) {
+	if (graph_operators->is_operator_connection(p_from, p_from_port, p_to, p_to_port)) {
+		// An event link cannot be waiting: it is the same drag.
+		graph_operators->connection_request(p_from, p_from_port, p_to, p_to_port);
+		return;
+	}
 	int source = -1;
 	int target = -1;
 	Context from_context = CONTEXT_SPAWN;
@@ -968,6 +1128,17 @@ void VFXGraph::_connection_request(const StringName &p_from, int p_from_port, co
 }
 
 void VFXGraph::_disconnection_request(const StringName &p_from, int p_from_port, const StringName &p_to, int p_to_port) {
+	if (graph_operators->is_operator_connection(p_from, p_from_port, p_to, p_to_port)) {
+		// As with an event link: the unlink waits for the end of the drag, so dropping the link on
+		// another input moves it in one action.
+		_flush_pending_disconnect();
+		if (graph_operators->begin_pending_disconnect(p_to, p_to_port)) {
+			disconnect_node(p_from, p_from_port, p_to, p_to_port);
+			rebuild_forced = true;
+			callable_mp(this, &VFXGraph::_flush_pending_disconnect_if_idle).call_deferred();
+		}
+		return;
+	}
 	int source = -1;
 	int target = -1;
 	Context from_context = CONTEXT_SPAWN;
@@ -1007,6 +1178,7 @@ void VFXGraph::_flush_pending_disconnect_if_idle() {
 }
 
 void VFXGraph::_flush_pending_disconnect() {
+	graph_operators->flush_pending_disconnect();
 	if (pending_disconnect.is_null()) {
 		return;
 	}
@@ -1020,10 +1192,32 @@ void VFXGraph::_flush_pending_disconnect() {
 	}
 }
 
+void VFXGraph::_delete_nodes_request(const TypedArray<StringName> &p_nodes) {
+	// Only operator nodes can be deleted; the columns go with the toolbar's "Remove Emitter".
+	graph_operators->delete_nodes(p_nodes);
+}
+
+void VFXGraph::_popup_request(const Vector2 &p_position) {
+	graph_operators->popup_add_menu(p_position);
+}
+
+void VFXGraph::_connection_to_empty(const StringName &p_from, int p_from_port, const Vector2 &p_release_position) {
+	// An event link dropped on nothing makes nothing.
+	graph_operators->popup_add_menu_from_output(p_from, p_from_port, p_release_position);
+}
+
+void VFXGraph::_connection_from_empty(const StringName &p_to, int p_to_port, const Vector2 &p_release_position) {
+	graph_operators->popup_add_menu_to_input(p_to, p_to_port, p_release_position);
+}
+
 // Input from the controls inside the nodes.
 
 void VFXGraph::_block_pressed(int p_column, int p_stage, int p_index) {
 	select_block(p_column, p_stage, p_index);
+}
+
+void VFXGraph::_block_expand_pressed(int p_column, int p_stage, int p_index) {
+	set_block_expanded(p_column, p_stage, p_index, !is_block_expanded(p_column, p_stage, p_index));
 }
 
 void VFXGraph::_block_toggled(bool p_pressed, int p_column, int p_stage, int p_index) {
@@ -1207,18 +1401,14 @@ void VFXGraph::_add_undo_event_targets(EditorUndoRedoManager *p_undo_redo) {
 	}
 }
 
-int VFXGraph::duplicate_emitter(int p_index) {
-	ERR_FAIL_COND_V(system.is_null(), -1);
-	ERR_FAIL_INDEX_V(p_index, system->get_emitter_count(), -1);
-	const Ref<VFXEmitter> source = system->get_emitter(p_index);
-	const int count = system->get_emitter_count();
-
+Ref<VFXEmitter> VFXGraph::copy_emitter(const Ref<VFXEmitter> &p_source, const Vector2 &p_offset) {
+	ERR_FAIL_COND_V(p_source.is_null(), Ref<VFXEmitter>());
 	// A shallow copy shares the blocks and the output: copy them too. Their own built-in
 	// subresources (curves, gradients) are copied; external ones (textures, meshes) are shared.
-	Ref<VFXEmitter> copy = source->duplicate();
+	Ref<VFXEmitter> copy = p_source->duplicate();
 	for (const VFXBlock::Stage stage : { VFXBlock::STAGE_INIT, VFXBlock::STAGE_UPDATE }) {
 		TypedArray<VFXBlock> blocks;
-		for (const Ref<VFXBlock> &block : source->get_blocks(stage)) {
+		for (const Ref<VFXBlock> &block : p_source->get_blocks(stage)) {
 			blocks.push_back(block->duplicate_deep(RESOURCE_DEEP_DUPLICATE_INTERNAL));
 		}
 		if (stage == VFXBlock::STAGE_INIT) {
@@ -1227,13 +1417,41 @@ int VFXGraph::duplicate_emitter(int p_index) {
 			copy->set_update_blocks(blocks);
 		}
 	}
-	if (source->get_output().is_valid()) {
-		copy->set_output(source->get_output()->duplicate_deep(RESOURCE_DEEP_DUPLICATE_INTERNAL));
+	if (p_source->get_output().is_valid()) {
+		copy->set_output(p_source->get_output()->duplicate_deep(RESOURCE_DEEP_DUPLICATE_INTERNAL));
 	}
+	// The operators keep their ids, so the links of the copied blocks and operators still match.
+	Dictionary operators;
+	for (const int id : p_source->get_operator_ids()) {
+		operators[id] = p_source->get_operator(id)->duplicate_deep(RESOURCE_DEEP_DUPLICATE_INTERNAL);
+	}
+	copy->set_operators(operators);
+	copy->set_next_operator_id(p_source->get_next_operator_id());
+	// Placed operators move with the column (the copy is new: no undo needed). The others are laid
+	// out under it anyway.
+	for (const int id : copy->get_operator_ids()) {
+		const Ref<VFXOperator> op = copy->get_operator(id);
+		const Variant position = op->has_meta(POSITION_META) ? op->get_meta(POSITION_META) : Variant();
+		if (position.get_type() == Variant::VECTOR2) {
+			op->set_meta(POSITION_META, Vector2(position) + p_offset);
+		}
+	}
+	return copy;
+}
+
+int VFXGraph::duplicate_emitter(int p_index) {
+	ERR_FAIL_COND_V(system.is_null(), -1);
+	ERR_FAIL_INDEX_V(p_index, system->get_emitter_count(), -1);
+	const Ref<VFXEmitter> source = system->get_emitter(p_index);
+	const int count = system->get_emitter_count();
+
+	const Vector2 source_origin = _get_saved_position(p_index);
+	const Vector2 origin = _find_free_position(source_origin);
+	Ref<VFXEmitter> copy = copy_emitter(source, origin - source_origin);
 	// A second link to the same target would be invalid (one source per target).
 	copy->set_event_target(-1);
 	copy->set_emitter_name(_make_unique_emitter_name(get_emitter_display_name(source, p_index)));
-	copy->set_meta(POSITION_META, _find_free_position(_get_saved_position(p_index)));
+	copy->set_meta(POSITION_META, origin);
 
 	EditorUndoRedoManager *undo_redo = vfx_begin_action(TTR("Duplicate VFX Emitter"), system.ptr());
 	undo_redo->add_do_method(system.ptr(), "add_emitter", copy, count);
@@ -1442,6 +1660,42 @@ void VFXGraph::select_context(int p_emitter, int p_context) {
 	set_selected(columns[p_emitter].nodes[p_context]);
 }
 
+void VFXGraph::select_operator(int p_emitter, int p_operator) {
+	ERR_FAIL_INDEX(p_emitter, int(columns.size()));
+	GraphNode *node = graph_operators->get_operator_node(p_emitter, p_operator);
+	ERR_FAIL_NULL_MSG(node, vformat("The emitter %d has no operator node %d.", p_emitter, p_operator));
+	// As a click on the node does.
+	set_selected(node);
+}
+
+void VFXGraph::set_block_expanded(int p_emitter, int p_stage, int p_index, bool p_expanded) {
+	const Ref<VFXEmitter> emitter = _get_emitter(p_emitter);
+	ERR_FAIL_COND(emitter.is_null());
+	ERR_FAIL_COND(p_stage != VFXBlock::STAGE_INIT && p_stage != VFXBlock::STAGE_UPDATE);
+	const Vector<Ref<VFXBlock>> &blocks = emitter->get_blocks(VFXBlock::Stage(p_stage));
+	ERR_FAIL_INDEX(p_index, blocks.size());
+	const ObjectID block = blocks[p_index]->get_instance_id();
+	if (expanded_blocks.has(block) == p_expanded) {
+		return;
+	}
+	if (p_expanded) {
+		expanded_blocks.insert(block);
+	} else {
+		expanded_blocks.erase(block);
+	}
+	// Deferred: the arrow pressed is a control of the node the rebuild frees.
+	_queue_rebuild(true);
+}
+
+bool VFXGraph::is_block_expanded(int p_emitter, int p_stage, int p_index) const {
+	const Ref<VFXEmitter> emitter = _get_emitter(p_emitter);
+	ERR_FAIL_COND_V(emitter.is_null(), false);
+	ERR_FAIL_COND_V(p_stage != VFXBlock::STAGE_INIT && p_stage != VFXBlock::STAGE_UPDATE, false);
+	const Vector<Ref<VFXBlock>> &blocks = emitter->get_blocks(VFXBlock::Stage(p_stage));
+	ERR_FAIL_INDEX_V(p_index, blocks.size(), false);
+	return expanded_blocks.has(blocks[p_index]->get_instance_id());
+}
+
 int VFXGraph::get_selected_emitter() const {
 	if (system.is_null()) {
 		return -1;
@@ -1461,6 +1715,10 @@ int VFXGraph::get_selected_emitter() const {
 				return i;
 			}
 		}
+	}
+	const int column = graph_operators->get_selected_column();
+	if (column >= 0 && column < int(columns.size()) && column < system->get_emitter_count() && system->get_emitter(column)->get_instance_id() == columns[column].emitter) {
+		return column;
 	}
 	return -1;
 }
@@ -1512,6 +1770,16 @@ bool VFXGraph::has_error_title(int p_emitter) const {
 	ERR_FAIL_INDEX_V(p_emitter, int(columns.size()), false);
 	const Label *label = columns[p_emitter].name_label;
 	return label && label->has_theme_color_override(SceneStringName(font_color));
+}
+
+GraphNode *VFXGraph::get_operator_node(int p_emitter, int p_operator) const {
+	ERR_FAIL_INDEX_V(p_emitter, int(columns.size()), nullptr);
+	return graph_operators->get_operator_node(p_emitter, p_operator);
+}
+
+String VFXGraph::get_operator_error_text(int p_emitter, int p_operator) const {
+	ERR_FAIL_INDEX_V(p_emitter, int(columns.size()), String());
+	return graph_operators->get_operator_error_text(p_emitter, p_operator);
 }
 
 void VFXGraph::_notification(int p_what) {
@@ -1587,8 +1855,25 @@ void VFXGraph::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_block_drop_marker"), &VFXGraph::get_block_drop_marker);
 	ClassDB::bind_method(D_METHOD("has_error_title", "emitter"), &VFXGraph::has_error_title);
 	ClassDB::bind_method(D_METHOD("queue_rebuild"), &VFXGraph::queue_rebuild);
+	ClassDB::bind_method(D_METHOD("select_operator", "emitter", "operator_id"), &VFXGraph::select_operator);
+	ClassDB::bind_method(D_METHOD("get_operator_node", "emitter", "operator_id"), &VFXGraph::get_operator_node);
+	ClassDB::bind_method(D_METHOD("get_operator_error_text", "emitter", "operator_id"), &VFXGraph::get_operator_error_text);
+	ClassDB::bind_method(D_METHOD("set_block_expanded", "emitter", "stage", "index", "expanded"), &VFXGraph::set_block_expanded);
+	ClassDB::bind_method(D_METHOD("is_block_expanded", "emitter", "stage", "index"), &VFXGraph::is_block_expanded);
+	ClassDB::bind_method(D_METHOD("add_operator", "emitter", "class_name", "position"), &VFXGraph::add_operator);
+	ClassDB::bind_method(D_METHOD("remove_operators", "emitter", "ids"), &VFXGraph::remove_operators);
+	ClassDB::bind_method(D_METHOD("connect_operators", "emitter", "from", "from_port", "to", "to_port"), &VFXGraph::connect_operators);
+	ClassDB::bind_method(D_METHOD("disconnect_operator_input", "emitter", "operator_id", "port"), &VFXGraph::disconnect_operator_input);
+	ClassDB::bind_method(D_METHOD("link_block_property", "emitter", "stage", "block", "property", "from", "from_port"), &VFXGraph::link_block_property);
+	ClassDB::bind_method(D_METHOD("unlink_block_property", "emitter", "stage", "block", "property"), &VFXGraph::unlink_block_property);
+	ClassDB::bind_method(D_METHOD("set_operator_position", "emitter", "operator_id", "position"), &VFXGraph::set_operator_position);
+	ClassDB::bind_method(D_METHOD("get_operator_position", "emitter", "operator_id"), &VFXGraph::get_operator_position);
+	ClassDB::bind_method(D_METHOD("can_connect", "emitter", "from", "from_port", "to", "to_port"), &VFXGraph::can_connect);
+	ClassDB::bind_method(D_METHOD("get_operator_classes"), &VFXGraph::get_operator_classes);
+	ClassDB::bind_method(D_METHOD("get_add_operator_menu"), &VFXGraph::get_add_operator_menu);
 
 	ADD_SIGNAL(MethodInfo("block_selected", PropertyInfo(Variant::OBJECT, "block", PROPERTY_HINT_RESOURCE_TYPE, "VFXBlock")));
+	ADD_SIGNAL(MethodInfo("operator_selected", PropertyInfo(Variant::OBJECT, "operator", PROPERTY_HINT_RESOURCE_TYPE, "VFXOperator")));
 	ADD_SIGNAL(MethodInfo("emitter_selected", PropertyInfo(Variant::INT, "index")));
 	ADD_SIGNAL(MethodInfo("output_selected", PropertyInfo(Variant::INT, "index")));
 	ADD_SIGNAL(MethodInfo("selection_changed"));
@@ -1602,6 +1887,16 @@ VFXGraph::VFXGraph() {
 	// Dragging a link off a Spawn input disconnects it.
 	set_right_disconnects(true);
 
+	graph_operators = memnew(VFXGraphOperators);
+	graph_operators->setup(this);
+	// The conversions the compiler makes on a link: a Float to any vector or colour, and a Vector4
+	// to a colour and back.
+	for (int type = VFXOperator::PORT_VECTOR2; type <= VFXOperator::PORT_COLOR; type++) {
+		add_valid_connection_type(PORT_TYPE_VALUE + VFXOperator::PORT_FLOAT, PORT_TYPE_VALUE + type);
+	}
+	add_valid_connection_type(PORT_TYPE_VALUE + VFXOperator::PORT_VECTOR4, PORT_TYPE_VALUE + VFXOperator::PORT_COLOR);
+	add_valid_connection_type(PORT_TYPE_VALUE + VFXOperator::PORT_COLOR, PORT_TYPE_VALUE + VFXOperator::PORT_VECTOR4);
+
 	connect(SNAME("connection_request"), callable_mp(this, &VFXGraph::_connection_request));
 	connect(SNAME("disconnection_request"), callable_mp(this, &VFXGraph::_disconnection_request));
 	connect(SNAME("connection_drag_started"), callable_mp(this, &VFXGraph::_connection_drag_started));
@@ -1609,6 +1904,15 @@ VFXGraph::VFXGraph() {
 	connect(SNAME("node_selected"), callable_mp(this, &VFXGraph::_node_selected));
 	connect(SNAME("node_deselected"), callable_mp(this, &VFXGraph::_node_deselected));
 	connect(SNAME("end_node_move"), callable_mp(this, &VFXGraph::_end_node_move));
+	connect(SNAME("delete_nodes_request"), callable_mp(this, &VFXGraph::_delete_nodes_request));
+	connect(SNAME("popup_request"), callable_mp(this, &VFXGraph::_popup_request));
+	connect(SNAME("connection_to_empty"), callable_mp(this, &VFXGraph::_connection_to_empty));
+	connect(SNAME("connection_from_empty"), callable_mp(this, &VFXGraph::_connection_from_empty));
 	// A block row dragged over the graph (not a row) shows no drop line.
 	set_drag_forwarding(Callable(), callable_mp(this, &VFXGraph::_outside_rows_can_drop_data), Callable());
+}
+
+VFXGraph::~VFXGraph() {
+	memdelete(graph_operators);
+	graph_operators = nullptr;
 }

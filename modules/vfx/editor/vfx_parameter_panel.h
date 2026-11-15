@@ -117,6 +117,16 @@ public:
 	static Variant::Type get_variant_type(VFXSystem::ParameterType p_type);
 	// The resource class of a resource-typed parameter, else "".
 	static String get_resource_class(VFXSystem::ParameterType p_type);
+	// What the undo of renaming a parameter to `p_to` puts back after the reverse rename: the
+	// references that already named `p_to` (left by a removed parameter of that name), which the
+	// reverse rename would move to the old name too. The blocks with such a binding, with all their
+	// bindings as they are, and the operators whose `parameter_name` is `p_to`.
+	struct RenameGuards {
+		LocalVector<Ref<VFXBlock>> blocks;
+		LocalVector<Dictionary> bindings;
+		LocalVector<Ref<VFXOperator>> operators;
+	};
+	static void get_rename_guards(const Ref<VFXSystem> &p_system, const StringName &p_to, RenameGuards &r_guards);
 
 	void set_system(const Ref<VFXSystem> &p_system);
 	Ref<VFXSystem> get_system() const;

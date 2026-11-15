@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="VFXOperatorUnary" inherits="VFXOperatorTyped" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		An operator that applies a function to a value.
+	</brief_description>
+	<description>
+		Applies the [member operation] to its input [code]x[/code], which must be connected, and outputs the result as [code]result[/code]. A vector is treated component by component. The name of the operator is the name of the operation.
+	</description>
+	<tutorials>
+	</tutorials>
+	<members>
+		<member name="operation" type="int" setter="set_operation" getter="get_operation" enum="VFXOperatorUnary.Operation" default="0">
+			The function applied to [code]x[/code].
+		</member>
+	</members>
+	<constants>
+		<constant name="OPERATION_NEGATE" value="0" enum="Operation">
+			[code]-x[/code].
+		</constant>
+		<constant name="OPERATION_ABS" value="1" enum="Operation">
+			The absolute value of [code]x[/code].
+		</constant>
+		<constant name="OPERATION_ONE_MINUS" value="2" enum="Operation">
+			[code]1 - x[/code].
+		</constant>
+		<constant name="OPERATION_SATURATE" value="3" enum="Operation">
+			[code]x[/code] clamped to [code]0[/code] to [code]1[/code].
+		</constant>
+		<constant name="OPERATION_FLOOR" value="4" enum="Operation">
+			[code]x[/code] rounded down.
+		</constant>
+		<constant name="OPERATION_CEIL" value="5" enum="Operation">
+			[code]x[/code] rounded up.
+		</constant>
+		<constant name="OPERATION_ROUND" value="6" enum="Operation">
+			[code]x[/code] rounded to the nearest integer.
+		</constant>
+		<constant name="OPERATION_FRACT" value="7" enum="Operation">
+			The fractional part of [code]x[/code].
+		</constant>
+		<constant name="OPERATION_SIGN" value="8" enum="Operation">
+			-1, 0 or 1 by the sign of [code]x[/code].
+		</constant>
+		<constant name="OPERATION_SQRT" value="9" enum="Operation">
+			The square root of [code]x[/code]. The result is undefined for a negative [code]x[/code].
+		</constant>
+		<constant name="OPERATION_EXP" value="10" enum="Operation">
+			[code]e[/code] raised to the power [code]x[/code].
+		</constant>
+		<constant name="OPERATION_LOG" value="11" enum="Operation">
+			The natural logarithm of [code]x[/code]. The result is undefined for [code]x[/code] of 0 or less.
+		</constant>
+		<constant name="OPERATION_SIN" value="12" enum="Operation">
+			The sine of [code]x[/code] in radians.
+		</constant>
+		<constant name="OPERATION_COS" value="13" enum="Operation">
+			The cosine of [code]x[/code] in radians.
+		</constant>
+		<constant name="OPERATION_TAN" value="14" enum="Operation">
+			The tangent of [code]x[/code] in radians.
+		</constant>
+	</constants>
+</class>

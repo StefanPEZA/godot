@@ -411,15 +411,28 @@ bool VFXParameterPanel::rename_parameter(const StringName &p_from, const StringN
 	if (p_from == p_to) {
 		return true;
 	}
-	// Bound block properties follow (rename_parameter() rewrites them), and back on undo.
+	// Bound block properties and the operators that read the parameter follow (rename_parameter()
+	// rewrites them), and back on undo.
 	EditorUndoRedoManager *undo_redo = vfx_begin_action(TTR("Rename VFX Parameter"), system.ptr());
 	undo_redo->add_do_method(system.ptr(), "rename_parameter", p_from, p_to);
 	undo_redo->add_undo_method(system.ptr(), "rename_parameter", p_to, p_from);
-	// A binding can already name `p_to` (left dangling by a removed parameter of that name): the
-	// reverse rename would move it to `p_from` too. Blocks with such a binding get back exactly
-	// the bindings they had, after the reverse rename.
-	for (int i = 0; i < system->get_emitter_count(); i++) {
-		const Ref<VFXEmitter> emitter = system->get_emitter(i);
+	// After the reverse rename: what already named `p_to` gets back exactly what it had.
+	RenameGuards guards;
+	get_rename_guards(system, p_to, guards);
+	for (uint32_t i = 0; i < guards.blocks.size(); i++) {
+		undo_redo->add_undo_method(guards.blocks[i].ptr(), "set_bindings", guards.bindings[i]);
+	}
+	for (const Ref<VFXOperator> &op : guards.operators) {
+		undo_redo->add_undo_property(op.ptr(), "parameter_name", p_to);
+	}
+	undo_redo->commit_action();
+	return true;
+}
+
+void VFXParameterPanel::get_rename_guards(const Ref<VFXSystem> &p_system, const StringName &p_to, RenameGuards &r_guards) {
+	ERR_FAIL_COND(p_system.is_null());
+	for (int i = 0; i < p_system->get_emitter_count(); i++) {
+		const Ref<VFXEmitter> emitter = p_system->get_emitter(i);
 		for (const VFXBlock::Stage stage : { VFXBlock::STAGE_INIT, VFXBlock::STAGE_UPDATE }) {
 			for (const Ref<VFXBlock> &block : emitter->get_blocks(stage)) {
 				const Dictionary bindings = block->get_bindings();
@@ -428,13 +441,21 @@ bool VFXParameterPanel::rename_parameter(const StringName &p_from, const StringN
 					names_target = names_target || StringName(binding.value) == p_to;
 				}
 				if (names_target) {
-					undo_redo->add_undo_method(block.ptr(), "set_bindings", bindings);
+					r_guards.blocks.push_back(block);
+					r_guards.bindings.push_back(bindings);
 				}
 			}
 		}
+		// Parameter, Sample Curve and Sample Gradient read a parameter by `parameter_name`.
+		for (const int id : emitter->get_operator_ids()) {
+			const Ref<VFXOperator> op = emitter->get_operator(id);
+			bool valid = false;
+			const Variant name = op->get("parameter_name", &valid);
+			if (valid && (name.get_type() == Variant::STRING_NAME || name.get_type() == Variant::STRING) && StringName(name) == p_to) {
+				r_guards.operators.push_back(op);
+			}
+		}
 	}
-	undo_redo->commit_action();
-	return true;
 }
 
 void VFXParameterPanel::set_parameter_type(const StringName &p_name, int p_type) {

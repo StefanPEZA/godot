@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="VFXOperatorSampleCurve" inherits="VFXOperator" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		An operator that samples a curve.
+	</brief_description>
+	<description>
+		Outputs the value of a [Curve] at [code]t[/code] (a [constant VFXOperator.PORT_FLOAT] input, [code]0.0[/code] by default, clamped between [code]0.0[/code] and [code]1.0[/code] by the sampler). The curve is the one in [member curve], or the [constant VFXSystem.PARAM_CURVE] parameter named by [member parameter_name], which wins when it is set.
+		The operator owns a [CurveTexture] that wraps [member curve], and the shader samples that texture. The texture follows edits of the curve, and replacing the curve by another one, without any recompile. Only going from no curve to a curve or back changes the generated code, and so emits [signal Resource.changed]. Setting [member parameter_name] does too.
+		These are errors on the operator, and the emitter keeps its last good shader:
+		- [code]Sample Curve: No curve.[/code] when there is neither a [member parameter_name] nor a [member curve].
+		- [code]Sample Curve: Missing parameter &lt;name&gt;.[/code] when the system has no such parameter.
+		- [code]Sample Curve: Parameter &lt;name&gt; is a &lt;Type&gt;, not a Curve.[/code] when the parameter is not a curve.
+		[method VFXSystem.rename_parameter] renames the parameter read here too.
+	</description>
+	<tutorials>
+	</tutorials>
+	<members>
+		<member name="curve" type="Curve" setter="set_curve" getter="get_curve">
+			The curve to sample, unless [member parameter_name] is set.
+		</member>
+		<member name="parameter_name" type="StringName" setter="set_parameter_name" getter="get_parameter_name" default="&amp;&quot;&quot;">
+			The name of a [constant VFXSystem.PARAM_CURVE] parameter of the system to sample instead of [member curve]. Empty to use [member curve].
+		</member>
+	</members>
+</class>

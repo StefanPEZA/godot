@@ -31,6 +31,7 @@
 #include "vfx_binding_inspector.h"
 
 #include "vfx_editor_plugin.h"
+#include "vfx_graph_operators.h"
 #include "vfx_parameter_panel.h"
 
 #include "core/core_string_names.h"
@@ -46,6 +47,7 @@
 namespace {
 
 constexpr int BIND_ID_UNBIND = 1 << 20;
+constexpr int BIND_ID_UNLINK = BIND_ID_UNBIND + 1;
 
 } // namespace
 
@@ -77,8 +79,9 @@ bool VFXBindingProperty::accepts(Variant::Type p_type, const String &p_hint_stri
 	return VFXParameterPanel::get_variant_type(p_parameter_type) == p_type;
 }
 
-void VFXBindingProperty::setup(Object *p_block, EditorProperty *p_editor, Variant::Type p_type, const String &p_hint_string, ObjectID p_vfx_editor, bool p_full_width) {
+void VFXBindingProperty::setup(Object *p_block, EditorProperty *p_editor, Variant::Type p_type, const String &p_hint_string, ObjectID p_vfx_editor, bool p_full_width, bool p_linkable) {
 	block = p_block->get_instance_id();
+	linkable = p_linkable;
 	editor = p_editor;
 	property_type = p_type;
 	hint_string = p_hint_string;
@@ -145,15 +148,43 @@ void VFXBindingProperty::_follow_dock_system() {
 void VFXBindingProperty::_apply_bound_state() {
 	// Bound: read-only (so no revert arrow, nor "Revert Value" in the menu) and no key button.
 	applying_bound_state = true;
-	set_read_only(inspector_read_only || is_bound);
+	set_read_only(inspector_read_only || editor_replaced);
 	applying_bound_state = false;
-	EditorProperty::set_keying(keying_requested && !is_bound);
+	EditorProperty::set_keying(keying_requested && !editor_replaced);
 	update_editor_property_status();
 }
 
 void VFXBindingProperty::set_keying(bool p_keying) {
 	keying_requested = p_keying;
-	EditorProperty::set_keying(p_keying && !is_bound);
+	EditorProperty::set_keying(p_keying && !editor_replaced);
+}
+
+String VFXBindingProperty::_get_link_text(const VFXBlock *p_block, int p_operator, bool &r_valid) const {
+	r_valid = true;
+	const Ref<VFXSystem> system = _get_system();
+	if (system.is_null()) {
+		// Not in the dock's system: the operator cannot be looked up.
+		return vformat(TTR("Linked: operator %d"), p_operator);
+	}
+	for (int i = 0; i < system->get_emitter_count(); i++) {
+		const Ref<VFXEmitter> emitter = system->get_emitter(i);
+		bool found = false;
+		for (const VFXBlock::Stage stage : { VFXBlock::STAGE_INIT, VFXBlock::STAGE_UPDATE }) {
+			for (const Ref<VFXBlock> &other : emitter->get_blocks(stage)) {
+				found = found || other.ptr() == p_block;
+			}
+		}
+		if (!found) {
+			continue;
+		}
+		const Ref<VFXOperator> op = emitter->get_operator(p_operator);
+		if (op.is_valid()) {
+			return vformat(TTR("Linked: %s"), op->get_operator_name());
+		}
+		break;
+	}
+	r_valid = false;
+	return vformat(TTR("Linked: operator %d (missing)"), p_operator);
 }
 
 void VFXBindingProperty::_update_binding() {
@@ -161,11 +192,18 @@ void VFXBindingProperty::_update_binding() {
 	if (!vfx_block || !editor) {
 		return;
 	}
-	const StringName binding = vfx_block->get_binding(editor->get_edited_property());
-	const bool bound = binding != StringName();
+	const StringName edited_property = editor->get_edited_property();
+	const StringName binding = vfx_block->get_binding(edited_property);
+	// A link wins over a binding (only a hand-edited file has both), as the compiler reads it.
+	int link_operator = -1;
+	StringName link_output;
+	const bool linked = linkable && vfx_block->get_link(edited_property, link_operator, link_output);
+	const bool bound = !linked && binding != StringName();
 	String text;
 	bool valid = true;
-	if (bound) {
+	if (linked) {
+		text = _get_link_text(vfx_block, link_operator, valid);
+	} else if (bound) {
 		text = binding;
 		const Ref<VFXSystem> system = _get_system();
 		const int index = system.is_valid() ? system->find_parameter(binding) : -1;
@@ -177,26 +215,37 @@ void VFXBindingProperty::_update_binding() {
 			valid = false;
 		}
 	}
-	if (shown && binding == shown_binding && bound_edit->get_text() == text) {
-		return; // Nothing new: most edits of a block are not about its bindings.
+	if (shown && binding == shown_binding && linked == is_linked && bound_edit->get_text() == text) {
+		return; // Nothing new: most edits of a block are not about its bindings or links.
 	}
 	shown = true;
 	shown_binding = binding;
-	if (is_bound != bound) {
-		is_bound = bound;
+	is_linked = linked;
+	if (editor_replaced != (bound || linked)) {
+		editor_replaced = bound || linked;
 		_apply_bound_state();
 	}
 
-	editor->set_visible(!bound);
-	bound_edit->set_visible(bound);
+	editor->set_visible(!editor_replaced);
+	bound_edit->set_visible(editor_replaced);
 	bound_edit->set_text(text);
 	if (valid) {
 		bound_edit->remove_theme_color_override(SNAME("font_uneditable_color"));
 	} else {
 		bound_edit->add_theme_color_override(SNAME("font_uneditable_color"), get_theme_color(SNAME("error_color"), EditorStringName(Editor)));
 	}
-	bound_edit->set_tooltip_text(bound ? vformat(TTR("Bound to the system parameter \"%s\": its value comes from the parameter (the instance's override, or its default)."), binding) : String());
-	bind_button->set_tooltip_text(bound ? TTR("Bind to another parameter, or unbind.") : TTR("Bind to a system parameter."));
+	String tooltip;
+	if (linked) {
+		tooltip = vformat(TTR("Linked to the output \"%s\" of an operator: its value comes from the operator graph."), link_output);
+	} else if (bound) {
+		tooltip = vformat(TTR("Bound to the system parameter \"%s\": its value comes from the parameter (the instance's override, or its default)."), binding);
+	}
+	bound_edit->set_tooltip_text(tooltip);
+	if (linked) {
+		bind_button->set_tooltip_text(TTR("Unlink, or bind to a system parameter instead of the link."));
+	} else {
+		bind_button->set_tooltip_text(bound ? TTR("Bind to another parameter, or unbind.") : TTR("Bind to a system parameter."));
+	}
 }
 
 void VFXBindingProperty::_bind_menu_about_to_popup() {
@@ -225,6 +274,11 @@ void VFXBindingProperty::_bind_menu_about_to_popup() {
 	popup->add_separator();
 	popup->add_item(TTR("Unbind"), BIND_ID_UNBIND);
 	popup->set_item_disabled(-1, binding == StringName());
+	// A linked property can be unlinked (binding it unlinks it too).
+	if (linkable && vfx_block && editor && vfx_block->is_linked(editor->get_edited_property())) {
+		popup->add_item(TTR("Unlink"), BIND_ID_UNLINK);
+		popup->set_item_disabled(-1, system.is_null());
+	}
 }
 
 void VFXBindingProperty::_bind_id_pressed(int p_id) {
@@ -236,6 +290,10 @@ void VFXBindingProperty::_bind_id_pressed(int p_id) {
 	const StringName bound_property = editor->get_edited_property();
 	if (p_id == BIND_ID_UNBIND) {
 		dock->unbind_block_property(vfx_block, bound_property);
+		return;
+	}
+	if (p_id == BIND_ID_UNLINK) {
+		dock->unlink_block_property(vfx_block, bound_property);
 		return;
 	}
 	PopupMenu *popup = bind_button->get_popup();
@@ -255,7 +313,7 @@ void VFXBindingProperty::_object_id_selected(const StringName &p_property, int64
 void VFXBindingProperty::_set_read_only(bool p_read_only) {
 	if (!applying_bound_state) {
 		inspector_read_only = p_read_only;
-		if (is_bound && !p_read_only) {
+		if (editor_replaced && !p_read_only) {
 			// The Inspector made it editable: it stays read-only while bound.
 			applying_bound_state = true;
 			set_read_only(true);
@@ -275,7 +333,11 @@ PopupMenu *VFXBindingProperty::get_bind_popup() {
 }
 
 bool VFXBindingProperty::is_bound_shown() const {
-	return bound_edit->is_visible();
+	return bound_edit->is_visible() && !is_linked;
+}
+
+bool VFXBindingProperty::is_linked_shown() const {
+	return bound_edit->is_visible() && is_linked;
 }
 
 String VFXBindingProperty::get_bound_text() const {
@@ -329,6 +391,7 @@ void VFXBindingProperty::_notification(int p_what) {
 void VFXBindingProperty::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_bind_popup"), &VFXBindingProperty::get_bind_popup);
 	ClassDB::bind_method(D_METHOD("is_bound_shown"), &VFXBindingProperty::is_bound_shown);
+	ClassDB::bind_method(D_METHOD("is_linked_shown"), &VFXBindingProperty::is_linked_shown);
 	ClassDB::bind_method(D_METHOD("get_bound_text"), &VFXBindingProperty::get_bound_text);
 	ClassDB::bind_method(D_METHOD("is_revert_shown"), &VFXBindingProperty::is_revert_shown);
 }
@@ -365,7 +428,12 @@ bool VFXBlockInspectorPlugin::can_handle(Object *p_object) {
 }
 
 bool VFXBlockInspectorPlugin::parse_property(Object *p_object, const Variant::Type p_type, const String &p_path, const PropertyHint p_hint, const String &p_hint_text, const BitField<PropertyUsageFlags> p_usage, const bool p_wide) {
-	if (!VFXBindingProperty::is_bindable(p_type, p_hint, p_hint_text, p_path)) {
+	VFXOperator::PortType port_type = VFXOperator::PORT_FLOAT;
+	const bool linkable = VFXGraphOperators::get_linked_port_type(PropertyInfo(p_type, p_path, p_hint, p_hint_text), port_type);
+	// A Vector4 cannot be bound, but it can be linked: while it is, it shows the link. (Linking
+	// and unlinking refresh the Inspector.)
+	const VFXBlock *vfx_block = Object::cast_to<VFXBlock>(p_object);
+	if (!VFXBindingProperty::is_bindable(p_type, p_hint, p_hint_text, p_path) && !(linkable && vfx_block && vfx_block->is_linked(p_path))) {
 		return false;
 	}
 	// A vector laid out horizontally (the editor's default) puts its fields side by side: beside
@@ -381,7 +449,7 @@ bool VFXBlockInspectorPlugin::parse_property(Object *p_object, const Variant::Ty
 	}
 	editor->set_object_and_property(p_object, p_path);
 	VFXBindingProperty *property = memnew(VFXBindingProperty);
-	property->setup(p_object, editor, p_type, p_hint_text, vfx_editor, full_width);
+	property->setup(p_object, editor, p_type, p_hint_text, vfx_editor, full_width, linkable);
 	add_property_editor(p_path, property);
 	return true;
 }

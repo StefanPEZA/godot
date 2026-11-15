@@ -31,15 +31,19 @@
 #pragma once
 
 #include "vfx_block.h"
+#include "vfx_operator.h"
 #include "vfx_output.h"
 
+#include "core/object/object_id.h"
 #include "core/templates/local_vector.h"
+#include "core/templates/rb_map.h"
 #include "core/templates/vector.h"
 #include "core/variant/typed_array.h"
 
-// One particle stream of an effect: spawn settings, the init and update block lists and the
-// output. Forwards the `changed` signal of its blocks and output, and emits it once per edit
-// of its own.
+// One particle stream of an effect: spawn settings, the init and update block lists, the
+// operators the blocks can link to and the output. Forwards the `changed` signal of its blocks,
+// operators and output, and emits it once per edit of its own. An edit of an operator's constant
+// is forwarded as `operator_constant_changed(operator_id, port)` instead, and is not a `changed`.
 class VFXEmitter : public Resource {
 	GDCLASS(VFXEmitter, Resource);
 
@@ -86,8 +90,15 @@ private:
 	EventTrigger event_trigger = EVENT_ON_DEATH;
 	int event_count = 1;
 	double event_interval = 0.1;
+	// By id, so iteration is in ascending id order.
+	RBMap<int, Ref<VFXOperator>> operators;
+	int next_operator_id = 1;
 
 	void _child_changed();
+	void _operator_constant_changed(const StringName &p_port, ObjectID p_operator);
+	Callable _operator_constant_callable(const Ref<VFXOperator> &p_operator);
+	void _connect_operator(const Ref<VFXOperator> &p_operator);
+	void _disconnect_operator(const Ref<VFXOperator> &p_operator);
 	void _sort_bursts();
 	// Re-sorts, refreshes the Inspector's list if the count changed, and emits `changed`.
 	void _bursts_changed(bool p_count_changed);
@@ -170,6 +181,28 @@ public:
 	TypedArray<VFXBlock> get_update_blocks() const;
 	// Direct access for the compiler and the instance; does not refcount per call.
 	const Vector<Ref<VFXBlock>> &get_blocks(VFXBlock::Stage p_stage) const;
+
+	// Ids start at 1 and are never reused. Returns the id, or -1 with an error for a null operator,
+	// one already in this emitter, an id below 1 or one in use. The default id is the next one; an
+	// explicit id at or past it moves the next id to id + 1.
+	int add_operator(const Ref<VFXOperator> &p_operator, int p_id = -1);
+	// Does not touch the links (of blocks and other operators) that point at it.
+	void remove_operator(int p_id);
+	// Null if there is none with the id.
+	Ref<VFXOperator> get_operator(int p_id) const;
+	bool has_operator(int p_id) const;
+	// The id of the operator in this emitter, or -1.
+	int find_operator(const Ref<VFXOperator> &p_operator) const;
+	// In ascending order.
+	PackedInt32Array get_operator_ids() const;
+	// Id -> operator, ascending; the saved form. Entries that are not an id >= 1 mapped to an
+	// operator that is not already in the emitter are skipped with an error. Raises the next id
+	// past the largest id.
+	void set_operators(const Dictionary &p_operators);
+	Dictionary get_operators() const;
+	// Never below the largest id + 1.
+	void set_next_operator_id(int p_id);
+	int get_next_operator_id() const;
 
 	void set_output(const Ref<VFXOutput> &p_output);
 	Ref<VFXOutput> get_output() const;

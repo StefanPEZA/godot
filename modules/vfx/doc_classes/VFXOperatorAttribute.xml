@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="VFXOperatorAttribute" inherits="VFXOperator" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		An operator that outputs an attribute of the particle.
+	</brief_description>
+	<description>
+		Outputs the [member attribute] of the particle as the blocks before the one that reads the operator have left it, so in the Initialize stage a read sees what the Initialize blocks above have written (and an age of [code]0[/code]). The value is a snapshot: a block that changes the attribute afterwards does not change it. The output [code]value[/code] is a [constant VFXOperator.PORT_VECTOR3] for the position and the velocity, a [constant VFXOperator.PORT_COLOR] (linear) for the colour, a [constant VFXOperator.PORT_FLOAT] for the others, and of [member custom_type] for a custom attribute.
+		A custom attribute is declared with its type when the operator reads it, like the attribute of a [VFXBlockSetAttribute], and is stored in the engine's [code]USERDATA1[/code] to [code]USERDATA6[/code] the same way. The same name read with a type the attribute does not have is an error. Reading [code]base_color[/code], [code]base_size[/code] or [code]was_colliding[/code] is an error too ([code]Attribute: Attribute &lt;name&gt; is reserved.[/code]): they belong to the over-life blocks and the compiler. A custom attribute without a name is an error ([code]Attribute: An attribute needs a name.[/code]).
+	</description>
+	<tutorials>
+	</tutorials>
+	<members>
+		<member name="attribute" type="int" setter="set_attribute" getter="get_attribute" enum="VFXOperatorAttribute.Attribute" default="0">
+			The attribute to read, see [enum Attribute].
+		</member>
+		<member name="custom_name" type="StringName" setter="set_custom_name" getter="get_custom_name" default="&amp;&quot;&quot;">
+			The name of the custom attribute to read. Used, and shown in the Inspector, only for [constant ATTRIBUTE_CUSTOM].
+		</member>
+		<member name="custom_type" type="int" setter="set_custom_type" getter="get_custom_type" enum="VFXOperator.PortType" default="0">
+			The type of the custom attribute and of the output: [constant VFXOperator.PORT_FLOAT] to [constant VFXOperator.PORT_VECTOR4]. Used, and shown in the Inspector, only for [constant ATTRIBUTE_CUSTOM]. A [constant VFXOperator.PORT_COLOR] is not accepted.
+		</member>
+	</members>
+	<constants>
+		<constant name="ATTRIBUTE_POSITION" value="0" enum="Attribute">
+			The position of the particle, in the particle's space ([constant VFXOperator.PORT_VECTOR3]).
+		</constant>
+		<constant name="ATTRIBUTE_VELOCITY" value="1" enum="Attribute">
+			The velocity of the particle ([constant VFXOperator.PORT_VECTOR3]).
+		</constant>
+		<constant name="ATTRIBUTE_COLOR" value="2" enum="Attribute">
+			The colour of the particle, linear ([constant VFXOperator.PORT_COLOR]).
+		</constant>
+		<constant name="ATTRIBUTE_SIZE" value="3" enum="Attribute">
+			The size of the particle ([constant VFXOperator.PORT_FLOAT]).
+		</constant>
+		<constant name="ATTRIBUTE_ANGLE" value="4" enum="Attribute">
+			The rotation of the particle in radians ([constant VFXOperator.PORT_FLOAT]).
+		</constant>
+		<constant name="ATTRIBUTE_AGE" value="5" enum="Attribute">
+			The age of the particle in seconds: its age fraction times its lifetime ([constant VFXOperator.PORT_FLOAT]).
+		</constant>
+		<constant name="ATTRIBUTE_AGE_FRACTION" value="6" enum="Attribute">
+			The age of the particle as a fraction of its lifetime, from [code]0[/code] to [code]1[/code] ([constant VFXOperator.PORT_FLOAT]).
+		</constant>
+		<constant name="ATTRIBUTE_LIFETIME" value="7" enum="Attribute">
+			The lifetime of the particle in seconds ([constant VFXOperator.PORT_FLOAT]).
+		</constant>
+		<constant name="ATTRIBUTE_CUSTOM" value="8" enum="Attribute">
+			The custom attribute called [member custom_name], of the type [member custom_type].
+		</constant>
+	</constants>
+</class>

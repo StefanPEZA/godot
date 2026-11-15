@@ -30,6 +30,8 @@
 
 #include "vfx_block.h"
 
+#include "vfx_block_utils.h"
+
 #include "core/object/class_db.h"
 
 void VFXBlock::set_enabled(bool p_enabled) {
@@ -113,6 +115,42 @@ bool VFXBlock::rename_bound_parameter(const StringName &p_from, const StringName
 	return renamed;
 }
 
+void VFXBlock::link_property(const StringName &p_property, int p_operator, const StringName &p_output) {
+	if (!VFXBlockUtils::set_link(links, p_property, p_operator, p_output)) {
+		return;
+	}
+	// A block may show or hide properties by their links (see _validate_property()).
+	notify_property_list_changed();
+	emit_changed();
+}
+
+void VFXBlock::unlink_property(const StringName &p_property) {
+	if (links.erase(p_property)) {
+		notify_property_list_changed();
+		emit_changed();
+	}
+}
+
+bool VFXBlock::get_link(const StringName &p_property, int &r_operator, StringName &r_output) const {
+	return VFXBlockUtils::get_link(links, p_property, r_operator, r_output);
+}
+
+bool VFXBlock::is_linked(const StringName &p_property) const {
+	return links.has(p_property);
+}
+
+Dictionary VFXBlock::get_links() const {
+	return links.duplicate(true);
+}
+
+void VFXBlock::set_links(const Dictionary &p_links) {
+	// Only a change of which properties are linked can change what the Inspector shows.
+	if (VFXBlockUtils::replace_links(links, p_links, "property")) {
+		notify_property_list_changed();
+	}
+	emit_changed();
+}
+
 void VFXBlock::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_enabled", "enabled"), &VFXBlock::set_enabled);
 	ClassDB::bind_method(D_METHOD("is_enabled"), &VFXBlock::is_enabled);
@@ -121,10 +159,16 @@ void VFXBlock::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_binding", "property"), &VFXBlock::get_binding);
 	ClassDB::bind_method(D_METHOD("set_bindings", "bindings"), &VFXBlock::set_bindings);
 	ClassDB::bind_method(D_METHOD("get_bindings"), &VFXBlock::get_bindings);
+	ClassDB::bind_method(D_METHOD("link_property", "property", "operator", "output"), &VFXBlock::link_property);
+	ClassDB::bind_method(D_METHOD("unlink_property", "property"), &VFXBlock::unlink_property);
+	ClassDB::bind_method(D_METHOD("is_linked", "property"), &VFXBlock::is_linked);
+	ClassDB::bind_method(D_METHOD("set_links", "links"), &VFXBlock::set_links);
+	ClassDB::bind_method(D_METHOD("get_links"), &VFXBlock::get_links);
 	ClassDB::bind_method(D_METHOD("get_block_name"), &VFXBlock::get_block_name);
 
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "enabled"), "set_enabled", "is_enabled");
 	ADD_PROPERTY(PropertyInfo(Variant::DICTIONARY, "bindings", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_bindings", "get_bindings");
+	ADD_PROPERTY(PropertyInfo(Variant::DICTIONARY, "links", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_links", "get_links");
 
 	BIND_ENUM_CONSTANT(STAGE_INIT);
 	BIND_ENUM_CONSTANT(STAGE_UPDATE);

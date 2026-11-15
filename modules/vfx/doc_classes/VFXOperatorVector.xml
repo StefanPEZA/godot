@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="VFXOperatorVector" inherits="VFXOperator" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		An operator that measures or combines vectors.
+	</brief_description>
+	<description>
+		Applies the [member operation] to its vector input [code]a[/code], which must be connected, and for a distance, a dot product or a cross product to [code]b[/code] (default [code]0[/code]). The output is [code]result[/code]: a float for a length, a distance and a dot product, a vector otherwise. The name of the operator is the name of the operation.
+		The vectors have the type given by [member size], except for the cross product, which is always of [Vector3] whatever the [member size] is. A [method Vector3.normalized] of a zero vector would be undefined; Normalize gives a zero vector for it instead.
+	</description>
+	<tutorials>
+	</tutorials>
+	<members>
+		<member name="operation" type="int" setter="set_operation" getter="get_operation" enum="VFXOperatorVector.Operation" default="0">
+			The operation applied to the vectors.
+		</member>
+		<member name="size" type="int" setter="set_size" getter="get_size" enum="VFXOperator.PortType" default="2">
+			The number of components of the vectors: [constant VFXOperator.PORT_VECTOR2], [constant VFXOperator.PORT_VECTOR3] or [constant VFXOperator.PORT_VECTOR4]. A value of another type is refused with an error. It has no effect on the cross product, which is always of three components.
+		</member>
+	</members>
+	<constants>
+		<constant name="OPERATION_LENGTH" value="0" enum="Operation">
+			The length of [code]a[/code], as a float.
+		</constant>
+		<constant name="OPERATION_DISTANCE" value="1" enum="Operation">
+			The distance between [code]a[/code] and [code]b[/code], as a float.
+		</constant>
+		<constant name="OPERATION_DOT" value="2" enum="Operation">
+			The dot product of [code]a[/code] and [code]b[/code], as a float.
+		</constant>
+		<constant name="OPERATION_CROSS" value="3" enum="Operation">
+			The cross product of [code]a[/code] and [code]b[/code], a [Vector3].
+		</constant>
+		<constant name="OPERATION_NORMALIZE" value="4" enum="Operation">
+			[code]a[/code] scaled to a length of 1, or a zero vector where [code]a[/code] is zero.
+		</constant>
+	</constants>
+</class>

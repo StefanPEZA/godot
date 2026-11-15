@@ -33,6 +33,7 @@
 #include "../vfx_system.h"
 
 #include "core/object/undo_redo.h"
+#include "core/templates/hash_set.h"
 #include "scene/gui/graph_edit.h"
 
 class Button;
@@ -40,6 +41,7 @@ class EditorUndoRedoManager;
 class GraphNode;
 class Label;
 class PopupMenu;
+class VFXGraphOperators;
 
 // Starts an undo/redo action for an edit of `p_system` and pins every object added to it to
 // that history, so new emitters and blocks (which have no path yet) never cause a history
@@ -67,8 +69,19 @@ EditorUndoRedoManager *vfx_begin_action(const String &p_name, Object *p_system, 
 // emitter and context, and by block). Column positions are saved on each emitter as the
 // metadata `_vfx_graph_position` (in unscaled graph units), written through undo/redo when a
 // node drag ends.
+//
+// Operators: each block row has an expand arrow that shows the block's inputs as sub-rows with
+// input ports (the linked ones show while collapsed too); the operators of each emitter are nodes
+// of their own, connected to the inputs they feed. The expanded blocks are view state, not undone.
+// Right-clicking the canvas opens "Add Operator" (for the emitter whose column is nearest), as does
+// a connection dragged from an operator or block input port and dropped on nothing (the new
+// operator is connected to that port). Connections between operators and block inputs, the Delete
+// key on operator nodes and operator node drags are edits like the others. VFXGraphOperators
+// builds that part and makes those edits.
 class VFXGraph : public GraphEdit {
 	GDCLASS(VFXGraph, GraphEdit);
+
+	friend class VFXGraphOperators;
 
 public:
 	enum Context {
@@ -80,6 +93,8 @@ public:
 	};
 
 	static constexpr int PORT_TYPE_EVENT = 1;
+	// The port type of an operator value is PORT_TYPE_VALUE + its VFXOperator::PortType.
+	static constexpr int PORT_TYPE_VALUE = 2;
 	// Horizontal distance between the default positions of two columns, in unscaled units.
 	static constexpr float COLUMN_SPACING = 280.0;
 
@@ -150,8 +165,13 @@ private:
 	ObjectID pending_disconnect;
 	bool connection_dragging = false;
 	DropMarker drop_marker;
+	// The operator nodes and the block input ports.
+	VFXGraphOperators *graph_operators = nullptr;
+	// The blocks whose input sub-rows are all shown, kept while the graph lives.
+	HashSet<ObjectID> expanded_blocks;
 
 	void _system_changed();
+	void _operator_constant_changed(const Ref<VFXEmitter> &p_emitter, int p_operator, const StringName &p_port);
 	void _queue_rebuild(bool p_forced);
 	void _process_queued_rebuild();
 	// Everything the nodes show, as text: two equal signatures give the same graph.
@@ -191,12 +211,18 @@ private:
 	void _disconnection_request(const StringName &p_from, int p_from_port, const StringName &p_to, int p_to_port);
 	void _connection_drag_started(const StringName &p_from, int p_from_port, bool p_is_output);
 	void _connection_drag_ended();
+	// The pending event link and the pending operator link, if any.
 	void _flush_pending_disconnect();
 	void _flush_pending_disconnect_if_idle();
+	void _delete_nodes_request(const TypedArray<StringName> &p_nodes);
+	void _popup_request(const Vector2 &p_position);
+	void _connection_to_empty(const StringName &p_from, int p_from_port, const Vector2 &p_release_position);
+	void _connection_from_empty(const StringName &p_to, int p_to_port, const Vector2 &p_release_position);
 	// connect_event() under the given action name; false if nothing changed (no action).
 	bool _connect_event(int p_source, int p_target, const String &p_action);
 
 	void _block_pressed(int p_column, int p_stage, int p_index);
+	void _block_expand_pressed(int p_column, int p_stage, int p_index);
 	void _block_toggled(bool p_pressed, int p_column, int p_stage, int p_index);
 	void _block_remove_pressed(int p_column, int p_stage, int p_index);
 	void _add_block_id_pressed(int p_id, int p_column, int p_stage);
@@ -218,6 +244,14 @@ public:
 	static const char *get_output_class(int p_type);
 	static String get_output_type_name(int p_type);
 	static constexpr int OUTPUT_TYPE_COUNT = 3;
+	// A number as the nodes show it (three decimals at most).
+	static String format_number(double p_value);
+	// The emitter's name, or "Emitter <n>" for an unnamed one.
+	static String get_emitter_display_name(const Ref<VFXEmitter> &p_emitter, int p_index);
+	// What duplicate_emitter() adds: a copy of the emitter with its own blocks, output and operators
+	// (under the same ids). The saved positions of the operators are moved by `p_offset`, the move
+	// of the copy's column, so they keep their place next to it.
+	static Ref<VFXEmitter> copy_emitter(const Ref<VFXEmitter> &p_source, const Vector2 &p_offset);
 
 	void set_system(const Ref<VFXSystem> &p_system);
 	Ref<VFXSystem> get_system() const;
@@ -246,12 +280,45 @@ public:
 	void set_emitter_position(int p_index, const Vector2 &p_position);
 	Vector2 get_emitter_position(int p_index) const;
 
+	// Operators. Positions are in unscaled graph units; `p_emitter` is the emitter's index.
+	// Adds an operator of the class at the position. Returns its id, or -1 if the class is not
+	// an instantiable VFXOperator. Its node is selected once the graph has rebuilt.
+	int add_operator(int p_emitter, const StringName &p_class, const Vector2 &p_position);
+	// Removes the operators and every link to them (of operators and blocks); undo puts the
+	// operators back under their ids, with every link.
+	void remove_operators(int p_emitter, const PackedInt32Array &p_ids);
+	// Links the input of `p_to` to the output of `p_from`, replacing its link. Refused (with an
+	// error) where can_connect() is false.
+	void connect_operators(int p_emitter, int p_from, const StringName &p_from_port, int p_to, const StringName &p_to_port);
+	void disconnect_operator_input(int p_emitter, int p_operator, const StringName &p_port);
+	// Links a block property (a number, vector or colour) to an operator output, and unbinds it.
+	void link_block_property(int p_emitter, int p_stage, int p_block, const StringName &p_property, int p_from, const StringName &p_from_port);
+	void unlink_block_property(int p_emitter, int p_stage, int p_block, const StringName &p_property);
+	// Moves the operator's node, as a drag of it does.
+	void set_operator_position(int p_emitter, int p_operator, const Vector2 &p_position);
+	// Where its node stands (its default place if it has no saved one), else its saved place.
+	Vector2 get_operator_position(int p_emitter, int p_operator) const;
+	// False if either operator is not the emitter's, if the types do not convert, or if `p_from`
+	// reads `p_to` (the link would close a cycle).
+	bool can_connect(int p_emitter, int p_from, const StringName &p_from_port, int p_to, const StringName &p_to_port) const;
+	// The operator classes the "Add Operator" menu offers, sorted by the name a new one shows.
+	PackedStringArray get_operator_classes() const;
+
 	// Selection. Selecting a block or a node emits the matching signal; the dock inspects it.
 	void select_block(int p_emitter, int p_stage, int p_index);
 	Ref<VFXBlock> get_selected_block() const;
 	void select_context(int p_emitter, int p_context);
-	// The emitter of the selected block, else of the first selected node, else -1.
+	// As a click on the operator's node does (emits `operator_selected`).
+	void select_operator(int p_emitter, int p_operator);
+	// The emitter of the selected block, else of the first selected node (a context node, else an
+	// operator node), else -1.
 	int get_selected_emitter() const;
+
+	// View state, not an undoable edit: an expanded block shows a sub-row with an input port for
+	// every linkable property the Inspector shows; a collapsed one, for its linked ones only.
+	// Rebuilds the graph (deferred).
+	void set_block_expanded(int p_emitter, int p_stage, int p_index, bool p_expanded);
+	bool is_block_expanded(int p_emitter, int p_stage, int p_index) const;
 
 	// Introspection for scripted checks.
 	GraphNode *get_context_node(int p_emitter, int p_context) const;
@@ -268,8 +335,15 @@ public:
 	Dictionary get_block_drop_marker() const;
 	// Whether the column title (the emitter's name) shows that the emitter has errors.
 	bool has_error_title(int p_emitter) const;
+	// The node of the emitter's operator, or null if it has none (yet: the graph rebuilds deferred).
+	GraphNode *get_operator_node(int p_emitter, int p_operator) const;
+	// The errors shown on the operator's node, or "" if it has none.
+	String get_operator_error_text(int p_emitter, int p_operator) const;
+	// The "Add Operator" menu (its items filled): a submenu per group, whose item ids add.
+	PopupMenu *get_add_operator_menu();
 	// Rebuilds the graph, deferred, even if nothing it shows seems to have changed.
 	void queue_rebuild();
 
 	VFXGraph();
+	~VFXGraph();
 };

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="VFXOperatorCollision" inherits="VFXOperator" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		An operator that outputs what the particle collided with this frame.
+	</brief_description>
+	<description>
+		Has three outputs: [code]collided[/code], a [constant VFXOperator.PORT_FLOAT] that is [code]1.0[/code] when the particle collided with a collider this frame and [code]0.0[/code] otherwise, [code]normal[/code], a [constant VFXOperator.PORT_VECTOR3] with the normal of the surface it hit, and [code]depth[/code], a [constant VFXOperator.PORT_FLOAT] with how deep it went into it. The two last are only meaningful when it collided.
+		The engine knows the collision only while it updates the particles, so the operator is available in the Update stage only. A block of the Initialize stage that reads it makes the emitter report [code]Collision: Not available in Initialize (read by &lt;Block&gt;.&lt;property&gt;).[/code]
+	</description>
+	<tutorials>
+	</tutorials>
+</class>

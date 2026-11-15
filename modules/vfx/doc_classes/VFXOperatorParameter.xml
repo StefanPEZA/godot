@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="VFXOperatorParameter" inherits="VFXOperator" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		An operator that outputs the value of a parameter of the system.
+	</brief_description>
+	<description>
+		Outputs the value of the parameter [member parameter_name] of the [VFXSystem], as the shader uniform of the parameter: an instance can override it at any time without recompiling the shader.
+		The operator records the type it was set up with in [member parameter_type], so its [code]value[/code] output has a type without asking the system. A [constant VFXSystem.PARAM_FLOAT] or [constant VFXSystem.PARAM_INT] parameter gives a [constant VFXOperator.PORT_FLOAT] output (an integer is read as [code]float(p_&lt;name&gt;)[/code]), a [constant VFXSystem.PARAM_VECTOR2] one a [constant VFXOperator.PORT_VECTOR2], a [constant VFXSystem.PARAM_VECTOR3] one a [constant VFXOperator.PORT_VECTOR3] and a [constant VFXSystem.PARAM_COLOR] one a [constant VFXOperator.PORT_COLOR] (linear). Any other type gives a [constant VFXOperator.PORT_FLOAT] output, but cannot be read.
+		These are errors on the operator, and the emitter keeps its last good shader:
+		- [code]Parameter: Missing parameter &lt;name&gt;.[/code] when the system has no such parameter.
+		- [code]Parameter: Parameter &lt;name&gt; cannot be read by an operator.[/code] when the parameter is a [constant VFXSystem.PARAM_BOOL], [constant VFXSystem.PARAM_TEXTURE], [constant VFXSystem.PARAM_CURVE] or [constant VFXSystem.PARAM_GRADIENT]. The operators that sample curves and gradients read those themselves.
+		- [code]Parameter: Parameter &lt;name&gt; is a &lt;Type&gt;, not a &lt;Type&gt;.[/code] when the parameter has another type than [member parameter_type], for example after [method VFXSystem.set_parameter_type].
+		[method VFXSystem.rename_parameter] renames the parameter read here too.
+	</description>
+	<tutorials>
+	</tutorials>
+	<members>
+		<member name="parameter_name" type="StringName" setter="set_parameter_name" getter="get_parameter_name" default="&amp;&quot;&quot;">
+			The name of the parameter to read.
+		</member>
+		<member name="parameter_type" type="int" setter="set_parameter_type" getter="get_parameter_type" enum="VFXSystem.ParameterType" default="0">
+			The type of the parameter the operator was set up with. It gives the type of the output, and the parameter must still have it.
+		</member>
+	</members>
+</class>

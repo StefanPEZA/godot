@@ -35,6 +35,10 @@
 #include "vfx_blocks_update.h"
 #include "vfx_emitter.h"
 #include "vfx_instance_3d.h"
+#include "vfx_operator.h"
+#include "vfx_operators_input.h"
+#include "vfx_operators_math.h"
+#include "vfx_operators_sampling.h"
 #include "vfx_output.h"
 #include "vfx_system.h"
 
@@ -42,6 +46,7 @@
 #include "editor/vfx_binding_inspector.h"
 #include "editor/vfx_editor_plugin.h"
 #include "editor/vfx_graph.h"
+#include "editor/vfx_graph_operators.h"
 #include "editor/vfx_parameter_panel.h"
 #include "editor/vfx_preview.h"
 #endif
@@ -52,6 +57,7 @@ void initialize_vfx_module(ModuleInitializationLevel p_level) {
 #ifdef TOOLS_ENABLED
 	if (p_level == MODULE_INITIALIZATION_LEVEL_EDITOR) {
 		GDREGISTER_INTERNAL_CLASS(VFXGraph);
+		GDREGISTER_INTERNAL_CLASS(VFXGraphOperators);
 		GDREGISTER_INTERNAL_CLASS(VFXParameterDefaults);
 		GDREGISTER_INTERNAL_CLASS(VFXParameterPanel);
 		GDREGISTER_INTERNAL_CLASS(VFXBindingProperty);
@@ -68,6 +74,7 @@ void initialize_vfx_module(ModuleInitializationLevel p_level) {
 	}
 
 	GDREGISTER_ABSTRACT_CLASS(VFXBlock);
+	GDREGISTER_ABSTRACT_CLASS(VFXOperator);
 	GDREGISTER_ABSTRACT_CLASS(VFXOutput);
 	GDREGISTER_CLASS(VFXBlockPositionShape);
 	GDREGISTER_CLASS(VFXBlockVelocity);
@@ -86,6 +93,25 @@ void initialize_vfx_module(ModuleInitializationLevel p_level) {
 	GDREGISTER_CLASS(VFXBlockCollide);
 	GDREGISTER_CLASS(VFXBlockSetAttribute);
 	GDREGISTER_CLASS(VFXBlockCustomCode);
+	GDREGISTER_ABSTRACT_CLASS(VFXOperatorTyped);
+	GDREGISTER_CLASS(VFXOperatorConstant);
+	GDREGISTER_CLASS(VFXOperatorParameter);
+	GDREGISTER_CLASS(VFXOperatorAttribute);
+	GDREGISTER_CLASS(VFXOperatorCollision);
+	GDREGISTER_CLASS(VFXOperatorTime);
+	GDREGISTER_CLASS(VFXOperatorRandom);
+	GDREGISTER_CLASS(VFXOperatorBinary);
+	GDREGISTER_CLASS(VFXOperatorUnary);
+	GDREGISTER_CLASS(VFXOperatorMix);
+	GDREGISTER_CLASS(VFXOperatorClamp);
+	GDREGISTER_CLASS(VFXOperatorSmoothstep);
+	GDREGISTER_CLASS(VFXOperatorRemap);
+	GDREGISTER_CLASS(VFXOperatorVector);
+	GDREGISTER_CLASS(VFXOperatorCompose);
+	GDREGISTER_CLASS(VFXOperatorSplit);
+	GDREGISTER_CLASS(VFXOperatorSampleCurve);
+	GDREGISTER_CLASS(VFXOperatorSampleGradient);
+	GDREGISTER_CLASS(VFXOperatorNoise);
 	GDREGISTER_CLASS(VFXOutputBillboard);
 	GDREGISTER_CLASS(VFXOutputMesh);
 	GDREGISTER_CLASS(VFXOutputRibbon);

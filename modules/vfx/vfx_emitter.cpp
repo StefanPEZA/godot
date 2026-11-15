@@ -51,6 +51,120 @@ void VFXEmitter::_child_changed() {
 	emit_changed();
 }
 
+void VFXEmitter::_operator_constant_changed(const StringName &p_port, ObjectID p_operator) {
+	const VFXOperator *changed_operator = Object::cast_to<VFXOperator>(ObjectDB::get_instance(p_operator));
+	if (!changed_operator) {
+		return;
+	}
+	for (const KeyValue<int, Ref<VFXOperator>> &entry : operators) {
+		if (entry.value.ptr() == changed_operator) {
+			emit_signal(SNAME("operator_constant_changed"), entry.key, p_port);
+			return;
+		}
+	}
+}
+
+Callable VFXEmitter::_operator_constant_callable(const Ref<VFXOperator> &p_operator) {
+	return callable_mp(this, &VFXEmitter::_operator_constant_changed).bind(p_operator->get_instance_id());
+}
+
+void VFXEmitter::_connect_operator(const Ref<VFXOperator> &p_operator) {
+	p_operator->connect_changed(callable_mp(this, &VFXEmitter::_child_changed));
+	p_operator->connect(SNAME("constant_changed"), _operator_constant_callable(p_operator));
+}
+
+void VFXEmitter::_disconnect_operator(const Ref<VFXOperator> &p_operator) {
+	p_operator->disconnect_changed(callable_mp(this, &VFXEmitter::_child_changed));
+	p_operator->disconnect(SNAME("constant_changed"), _operator_constant_callable(p_operator));
+}
+
+int VFXEmitter::add_operator(const Ref<VFXOperator> &p_operator, int p_id) {
+	ERR_FAIL_COND_V(p_operator.is_null(), -1);
+	ERR_FAIL_COND_V_MSG(find_operator(p_operator) != -1, -1, "The operator is already in this emitter.");
+	ERR_FAIL_COND_V_MSG(p_id != -1 && p_id < 1, -1, "An operator id must be 1 or more.");
+	ERR_FAIL_COND_V_MSG(p_id != -1 && operators.has(p_id), -1, vformat("There is already an operator with the id %d.", p_id));
+
+	const int id = p_id == -1 ? next_operator_id : p_id;
+	operators.insert(id, p_operator);
+	next_operator_id = MAX(next_operator_id, id + 1);
+	_connect_operator(p_operator);
+	emit_changed();
+	return id;
+}
+
+void VFXEmitter::remove_operator(int p_id) {
+	RBMap<int, Ref<VFXOperator>>::Element *element = operators.find(p_id);
+	ERR_FAIL_NULL_MSG(element, vformat("There is no operator with the id %d.", p_id));
+	_disconnect_operator(element->get());
+	operators.erase(element);
+	emit_changed();
+}
+
+Ref<VFXOperator> VFXEmitter::get_operator(int p_id) const {
+	const RBMap<int, Ref<VFXOperator>>::Element *element = operators.find(p_id);
+	return element ? element->get() : Ref<VFXOperator>();
+}
+
+bool VFXEmitter::has_operator(int p_id) const {
+	return operators.has(p_id);
+}
+
+int VFXEmitter::find_operator(const Ref<VFXOperator> &p_operator) const {
+	if (p_operator.is_null()) {
+		return -1;
+	}
+	for (const KeyValue<int, Ref<VFXOperator>> &entry : operators) {
+		if (entry.value == p_operator) {
+			return entry.key;
+		}
+	}
+	return -1;
+}
+
+PackedInt32Array VFXEmitter::get_operator_ids() const {
+	PackedInt32Array ids;
+	for (const KeyValue<int, Ref<VFXOperator>> &entry : operators) {
+		ids.push_back(entry.key);
+	}
+	return ids;
+}
+
+void VFXEmitter::set_operators(const Dictionary &p_operators) {
+	for (const KeyValue<int, Ref<VFXOperator>> &entry : operators) {
+		_disconnect_operator(entry.value);
+	}
+	operators.clear();
+
+	for (const KeyValue<Variant, Variant> &entry : p_operators) {
+		ERR_CONTINUE_MSG(entry.key.get_type() != Variant::INT || int(entry.key) < 1, "An operator id must be an integer of 1 or more.");
+		const Ref<VFXOperator> op = entry.value;
+		ERR_CONTINUE_MSG(op.is_null(), vformat("The entry %d is not an operator.", int(entry.key)));
+		ERR_CONTINUE_MSG(find_operator(op) != -1, "The operator is already in this emitter.");
+		const int id = entry.key;
+		operators.insert(id, op);
+		next_operator_id = MAX(next_operator_id, id + 1);
+		_connect_operator(op);
+	}
+	emit_changed();
+}
+
+Dictionary VFXEmitter::get_operators() const {
+	Dictionary ret;
+	for (const KeyValue<int, Ref<VFXOperator>> &entry : operators) {
+		ret[entry.key] = entry.value;
+	}
+	return ret;
+}
+
+void VFXEmitter::set_next_operator_id(int p_id) {
+	const int largest = operators.is_empty() ? 0 : operators.back()->key();
+	next_operator_id = MAX(p_id, largest + 1);
+}
+
+int VFXEmitter::get_next_operator_id() const {
+	return next_operator_id;
+}
+
 void VFXEmitter::set_emitter_name(const String &p_name) {
 	if (assign(emitter_name, p_name)) {
 		emit_changed();
@@ -510,6 +624,17 @@ void VFXEmitter::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_update_blocks", "blocks"), &VFXEmitter::set_update_blocks);
 	ClassDB::bind_method(D_METHOD("get_update_blocks"), &VFXEmitter::get_update_blocks);
 
+	ClassDB::bind_method(D_METHOD("add_operator", "operator", "id"), &VFXEmitter::add_operator, DEFVAL(-1));
+	ClassDB::bind_method(D_METHOD("remove_operator", "id"), &VFXEmitter::remove_operator);
+	ClassDB::bind_method(D_METHOD("get_operator", "id"), &VFXEmitter::get_operator);
+	ClassDB::bind_method(D_METHOD("has_operator", "id"), &VFXEmitter::has_operator);
+	ClassDB::bind_method(D_METHOD("find_operator", "operator"), &VFXEmitter::find_operator);
+	ClassDB::bind_method(D_METHOD("get_operator_ids"), &VFXEmitter::get_operator_ids);
+	ClassDB::bind_method(D_METHOD("set_operators", "operators"), &VFXEmitter::set_operators);
+	ClassDB::bind_method(D_METHOD("get_operators"), &VFXEmitter::get_operators);
+	ClassDB::bind_method(D_METHOD("set_next_operator_id", "id"), &VFXEmitter::set_next_operator_id);
+	ClassDB::bind_method(D_METHOD("get_next_operator_id"), &VFXEmitter::get_next_operator_id);
+
 	ClassDB::bind_method(D_METHOD("set_output", "output"), &VFXEmitter::set_output);
 	ClassDB::bind_method(D_METHOD("get_output"), &VFXEmitter::get_output);
 
@@ -541,6 +666,11 @@ void VFXEmitter::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "init_blocks", PROPERTY_HINT_ARRAY_TYPE, MAKE_RESOURCE_TYPE_HINT("VFXBlock")), "set_init_blocks", "get_init_blocks");
 	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "update_blocks", PROPERTY_HINT_ARRAY_TYPE, MAKE_RESOURCE_TYPE_HINT("VFXBlock")), "set_update_blocks", "get_update_blocks");
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "output", PROPERTY_HINT_RESOURCE_TYPE, "VFXOutput"), "set_output", "get_output");
+	// The operators the blocks link to, by id; edited in the graph, not the Inspector.
+	ADD_PROPERTY(PropertyInfo(Variant::DICTIONARY, "operators", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_operators", "get_operators");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "next_operator_id", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_next_operator_id", "get_next_operator_id");
+
+	ADD_SIGNAL(MethodInfo("operator_constant_changed", PropertyInfo(Variant::INT, "operator_id"), PropertyInfo(Variant::STRING_NAME, "port")));
 
 	ADD_GROUP("Events", "event_");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "event_target", PROPERTY_HINT_RANGE, "-1,64,1,or_greater"), "set_event_target", "get_event_target");

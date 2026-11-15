@@ -45,6 +45,9 @@ class VFXBlock : public Resource {
 	bool enabled = true;
 	// Property name -> parameter name (both StringName). A Dictionary keeps insertion order.
 	Dictionary bindings;
+	// Property name -> [operator id (int), output port name (StringName)]: the property reads the
+	// output of an operator of the emitter. Insertion order, like `bindings`.
+	Dictionary links;
 
 protected:
 	static void _bind_methods();
@@ -72,6 +75,19 @@ public:
 	// Points every binding of the parameter `p_from` at `p_to` instead. Returns whether any
 	// binding changed (and so whether `changed` was emitted).
 	bool rename_bound_parameter(const StringName &p_from, const StringName &p_to);
+
+	// Links `p_property` to the output `p_output` of the emitter's operator `p_operator` (an id of
+	// at least 1), replacing an earlier link of the same property (it keeps its position).
+	void link_property(const StringName &p_property, int p_operator, const StringName &p_output);
+	void unlink_property(const StringName &p_property);
+	// Whether `p_property` is linked; if so, sets the operator id and the output port name.
+	bool get_link(const StringName &p_property, int &r_operator, StringName &r_output) const;
+	bool is_linked(const StringName &p_property) const;
+	// Property -> [operator id, output port name], in link order. A copy.
+	Dictionary get_links() const;
+	// Entries that are not a property name mapped to [id >= 1, non-empty output name] are skipped
+	// with an error.
+	void set_links(const Dictionary &p_links);
 
 	virtual String get_block_name() const = 0;
 	// A bitmask of Stage values.

@@ -40,29 +40,6 @@ using VFXBlockUtils::declare;
 using VFXBlockUtils::point_to_emission_space;
 using VFXBlockUtils::sample_gradient;
 
-namespace {
-
-// Value noise in [-1, 1], smoothly interpolated between hashed lattice points. Uses vfx_hash()
-// of the compiler's prologue.
-const char *const NOISE_FUNCTIONS =
-		"float vfx_noise_corner(ivec3 p_cell) {\n"
-		"\tuint h = vfx_hash(uint(p_cell.x) * uint(1973) + uint(p_cell.y) * uint(9277) + uint(p_cell.z) * uint(26699) + uint(13));\n"
-		"\treturn float(h % uint(16777216)) / 16777216.0;\n"
-		"}\n"
-		"\n"
-		"float vfx_noise(vec3 p_position) {\n"
-		"\tivec3 cell = ivec3(floor(p_position));\n"
-		"\tvec3 f = fract(p_position);\n"
-		"\tf = f * f * (3.0 - 2.0 * f);\n"
-		"\tfloat x00 = mix(vfx_noise_corner(cell), vfx_noise_corner(cell + ivec3(1, 0, 0)), f.x);\n"
-		"\tfloat x10 = mix(vfx_noise_corner(cell + ivec3(0, 1, 0)), vfx_noise_corner(cell + ivec3(1, 1, 0)), f.x);\n"
-		"\tfloat x01 = mix(vfx_noise_corner(cell + ivec3(0, 0, 1)), vfx_noise_corner(cell + ivec3(1, 0, 1)), f.x);\n"
-		"\tfloat x11 = mix(vfx_noise_corner(cell + ivec3(0, 1, 1)), vfx_noise_corner(cell + ivec3(1, 1, 1)), f.x);\n"
-		"\treturn mix(mix(x00, x10, f.y), mix(x01, x11, f.y), f.z) * 2.0 - 1.0;\n"
-		"}\n";
-
-} // namespace
-
 // VFXBlockForce
 
 void VFXBlockForce::set_force(const Vector3 &p_force) {
@@ -177,12 +154,12 @@ uint32_t VFXBlockTurbulence::get_supported_stages() const {
 }
 
 void VFXBlockTurbulence::generate(VFXCodeBuilder &p_builder, Stage p_stage) const {
-	p_builder.add_function("vfx_noise", NOISE_FUNCTIONS);
+	p_builder.add_function("vfx_noise", VFXBlockUtils::NOISE_FUNCTIONS);
 	// The field drifts along a fixed diagonal so it does not slide along a lattice axis.
 	const String frequency_value = p_builder.value(this, "frequency");
 	const String scroll_value = p_builder.value(this, "scroll_speed");
 	const String field = declare(p_builder, "vec3", "field", p_builder.attribute("position") + " * " + frequency_value + " + vec3(1.0, 0.7, 0.4) * (TIME * " + scroll_value + ")");
-	const String noise = declare(p_builder, "vec3", "noise", "vec3(vfx_noise(" + field + "), vfx_noise(" + field + " + vec3(31.416, 47.853, 12.793)), vfx_noise(" + field + " + vec3(93.17, 17.4, 61.3)))");
+	const String noise = declare(p_builder, "vec3", "noise", VFXBlockUtils::noise_vector(field));
 	p_builder.line(p_builder.attribute("velocity") + " += " + noise + " * " + p_builder.value(this, "strength") + " * DELTA;");
 }
 
@@ -251,8 +228,8 @@ void VFXBlockAttract::generate(VFXCodeBuilder &p_builder, Stage p_stage) const {
 	const String distance = declare(p_builder, "float", "distance", "length(" + to_target + ")");
 	// The pull fades out over the last 0.0001 units instead of flipping direction at the target.
 	p_builder.line(p_builder.attribute("velocity") + " += " + to_target + " / max(" + distance + ", 0.0001) * " + p_builder.value(this, "strength") + " * DELTA;");
-	// A radius of 0 kills nothing; a bound radius is only known to the shader.
-	if (kill_radius > 0.0 || get_binding("kill_radius") != StringName()) {
+	// A radius of 0 kills nothing; a bound or linked radius is only known to the shader.
+	if (kill_radius > 0.0 || get_binding("kill_radius") != StringName() || is_linked("kill_radius")) {
 		p_builder.line("if (" + distance + " <= " + p_builder.value(this, "kill_radius") + ") {");
 		p_builder.line("\tACTIVE = false;");
 		p_builder.line("}");

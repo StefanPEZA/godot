@@ -34,6 +34,7 @@
 #include "vfx_emitter.h"
 #include "vfx_system.h"
 
+#include "core/templates/hashfuncs.h"
 #include "servers/rendering/rendering_server.h"
 #include "servers/rendering/shader_language.h"
 #include "servers/rendering/shader_types.h"
@@ -54,6 +55,13 @@ const char *const RANDOM_FUNCTIONS =
 		"float vfx_random(inout uint r_seed) {\n"
 		"\tr_seed = vfx_hash(r_seed);\n"
 		"\treturn float(r_seed % uint(16777216)) / 16777216.0;\n"
+		"}\n";
+
+// A [0, 1) number of a particle that does not depend on the seed the blocks advance: the particle's
+// number and the system's seed, mixed with a salt per operator and component.
+const char *const PARTICLE_RANDOM_FUNCTION =
+		"float vfx_particle_random(uint p_number, uint p_seed, uint p_salt) {\n"
+		"\treturn float(vfx_hash(vfx_hash(p_number + p_seed) ^ p_salt) % uint(16777216)) / 16777216.0;\n"
 		"}\n";
 
 const char *const EVENT_CALL = "emit_subparticle(TRANSFORM, VELOCITY, COLOR, CUSTOM, FLAG_EMIT_POSITION | FLAG_EMIT_VELOCITY | FLAG_EMIT_COLOR);";
@@ -177,12 +185,53 @@ ShaderLanguage::DataType global_uniform_type(const StringName &p_name) {
 	return ShaderLanguage::DataType(RenderingServer::global_shader_uniform_type_get_shader_datatype(RenderingServer::get_singleton()->global_shader_parameter_get_type(p_name)));
 }
 
-// The error with the block it is about, found in the emitter's list of the stage. Without a
-// block (or one that is not in that list) it is about `p_other_source`.
-VFXCompileError make_error(const VFXEmitter *p_emitter, const String &p_message, const VFXBlock *p_block, VFXBlock::Stage p_stage, VFXCompileError::Source p_other_source) {
+String zero_literal(VFXOperator::PortType p_type) {
+	return p_type == VFXOperator::PORT_FLOAT ? String("0.0") : VFXOperator::get_glsl_type(p_type) + "(0.0)";
+}
+
+// The port type a property linked to an operator output reads, or false for a property that
+// cannot be linked.
+bool linked_port_type(const PropertyInfo &p_info, VFXOperator::PortType &r_type) {
+	if (p_info.hint == PROPERTY_HINT_ENUM) {
+		return false;
+	}
+	switch (p_info.type) {
+		case Variant::FLOAT:
+			r_type = VFXOperator::PORT_FLOAT;
+			return true;
+		case Variant::VECTOR2:
+			r_type = VFXOperator::PORT_VECTOR2;
+			return true;
+		case Variant::VECTOR3:
+			r_type = VFXOperator::PORT_VECTOR3;
+			return true;
+		case Variant::VECTOR4:
+			r_type = VFXOperator::PORT_VECTOR4;
+			return true;
+		case Variant::COLOR:
+			r_type = VFXOperator::PORT_COLOR;
+			return true;
+		default:
+			return false;
+	}
+}
+
+String stage_name(VFXBlock::Stage p_stage) {
+	return p_stage == VFXBlock::STAGE_INIT ? "Initialize" : "Update";
+}
+
+// The error with the operators it is about, if any; else with the block it is about, found in
+// the emitter's list of the stage. Without either (or a block that is not in that list) it is
+// about `p_other_source`.
+VFXCompileError make_error(const VFXEmitter *p_emitter, const String &p_message, const VFXBlock *p_block, VFXBlock::Stage p_stage, const LocalVector<int> &p_operators, VFXCompileError::Source p_other_source) {
 	VFXCompileError entry;
 	entry.message = p_message;
 	entry.source = p_other_source;
+	if (!p_operators.is_empty()) {
+		entry.source = VFXCompileError::SOURCE_OPERATORS;
+		entry.operators = p_operators;
+		return entry;
+	}
 	if (!p_block) {
 		return entry;
 	}
@@ -277,15 +326,42 @@ VFXCodeBuilder::VFXCodeBuilder(const VFXSystem *p_system, const VFXEmitter *p_em
 	declare_attribute("size", Variant::FLOAT);
 }
 
-void VFXCodeBuilder::_add_error(const String &p_message, const VFXBlock *p_block) {
+void VFXCodeBuilder::_add_error(const String &p_message, const VFXBlock *p_block, const LocalVector<int> &p_operators) {
+	for (uint32_t i = 0; i < error_sources.size(); i++) {
+		const ErrorSource &source = error_sources[i];
+		if (errors[i] != p_message || source.block != p_block || source.operators.size() != p_operators.size()) {
+			continue;
+		}
+		// The stage only tells a block's errors apart.
+		bool same = !p_block || source.stage == stage;
+		for (uint32_t j = 0; same && j < p_operators.size(); j++) {
+			same = source.operators[j] == p_operators[j];
+		}
+		if (same) {
+			return;
+		}
+	}
 	errors.push_back(p_message);
 	ErrorSource source;
 	source.block = p_block;
 	source.stage = stage;
+	source.operators = p_operators;
 	error_sources.push_back(source);
 }
 
+void VFXCodeBuilder::_reader_error(const LinkReader &p_reader, const String &p_message) {
+	if (p_reader.operator_id != -1) {
+		_add_error(p_message, nullptr, LocalVector<int>({ p_reader.operator_id }));
+	} else {
+		_add_error(p_message, p_reader.block);
+	}
+}
+
 void VFXCodeBuilder::error(const String &p_message) {
+	if (generating) {
+		_add_error(generating->get_operator_name() + ": " + p_message, nullptr, LocalVector<int>({ generating_id }));
+		return;
+	}
 	_add_error(block ? block->get_block_name() + ": " + p_message : p_message, block);
 }
 
@@ -321,6 +397,27 @@ String VFXCodeBuilder::value(const VFXBlock *p_block, const StringName &p_proper
 	if (!_find_property(p_block, p_property, info)) {
 		_add_error(prefix + vformat("Unknown property %s.", p_property), p_block);
 		return "0.0";
+	}
+
+	int linked_operator = -1;
+	StringName linked_output;
+	if (p_block->get_link(p_property, linked_operator, linked_output)) {
+		VFXOperator::PortType type = VFXOperator::PORT_FLOAT;
+		if (linked_port_type(info, type)) {
+			// One walk per call: what it generates sits in the scope the block is writing to.
+			LinkReader reader;
+			reader.name = prefix + String(p_property);
+			reader.block = p_block;
+			link_block = p_block;
+			link_property = p_property;
+			const String ret = _link_value(reader, linked_operator, linked_output, type);
+			expansions.clear();
+			link_block = nullptr;
+			link_property = StringName();
+			return ret;
+		}
+		// The property's own value keeps the code well-typed; the error stops the shader.
+		_add_error(prefix + vformat("Property %s cannot be linked.", p_property), p_block);
 	}
 
 	const int parameter = _bound_parameter(p_block, p_property);
@@ -375,6 +472,10 @@ String VFXCodeBuilder::texture(const VFXBlock *p_block, const StringName &p_prop
 	} else if (info.hint_string == "Gradient") {
 		expected = VFXSystem::PARAM_GRADIENT;
 	}
+	// Operators sample textures, curves and gradients themselves.
+	if (p_block->is_linked(p_property)) {
+		_add_error(prefix + vformat("Property %s cannot be linked.", p_property), p_block);
+	}
 
 	const int parameter = _bound_parameter(p_block, p_property);
 	if (parameter != -1) {
@@ -384,6 +485,10 @@ String VFXCodeBuilder::texture(const VFXBlock *p_block, const StringName &p_prop
 		_add_error(prefix + vformat("Parameter %s has the wrong type for %s.", system->get_parameter_name(parameter), p_property), p_block);
 	}
 
+	return texture_uniform(p_texture, expected != VFXSystem::PARAM_TEXTURE);
+}
+
+String VFXCodeBuilder::texture_uniform(const Ref<Texture2D> &p_texture, bool p_lookup_table) {
 	// One uniform per texture, numbered in order of first use.
 	for (const TextureUniform &uniform : texture_uniforms) {
 		if (uniform.texture == p_texture) {
@@ -393,9 +498,185 @@ String VFXCodeBuilder::texture(const VFXBlock *p_block, const StringName &p_prop
 	TextureUniform uniform;
 	uniform.texture = p_texture;
 	uniform.name = "t_" + itos(texture_uniforms.size());
-	uniform.hint = sampler_hint(expected);
+	uniform.hint = p_lookup_table ? " : repeat_disable" : "";
 	texture_uniforms.push_back(uniform);
 	return uniform.name;
+}
+
+String VFXCodeBuilder::parameter_uniform(const StringName &p_name) {
+	const int index = system ? system->find_parameter(p_name) : -1;
+	if (index == -1) {
+		error(vformat("Missing parameter %s.", p_name));
+		return String();
+	}
+	return _parameter_uniform(index);
+}
+
+bool VFXCodeBuilder::_convert(const String &p_value, VFXOperator::PortType p_from, VFXOperator::PortType p_to, String &r_value) {
+	const bool from_vec4 = p_from == VFXOperator::PORT_VECTOR4 || p_from == VFXOperator::PORT_COLOR;
+	const bool to_vec4 = p_to == VFXOperator::PORT_VECTOR4 || p_to == VFXOperator::PORT_COLOR;
+	if (p_from == p_to || (from_vec4 && to_vec4)) {
+		r_value = p_value;
+		return true;
+	}
+	if (p_from == VFXOperator::PORT_FLOAT) {
+		r_value = VFXOperator::get_glsl_type(p_to) + "(" + p_value + ")";
+		return true;
+	}
+	return false;
+}
+
+String VFXCodeBuilder::_constant_uniform(int p_operator, const VFXOperator::Port &p_port, const Vector4 &p_value) {
+	const String name = "o" + itos(p_operator) + "_" + String(p_port.name);
+	for (const VFXUsedConstant &constant : constants) {
+		if (constant.uniform == name) {
+			return name;
+		}
+	}
+	VFXUsedConstant constant;
+	constant.uniform = name;
+	constant.operator_id = p_operator;
+	constant.port = p_port.name;
+	constant.type = p_port.type;
+	constant.value = p_value;
+	constants.push_back(constant);
+	return name;
+}
+
+String VFXCodeBuilder::_link_value(const LinkReader &p_reader, int p_operator, const StringName &p_output, VFXOperator::PortType p_type) {
+	const Ref<VFXOperator> source = emitter ? emitter->get_operator(p_operator) : Ref<VFXOperator>();
+	if (source.is_null()) {
+		_reader_error(p_reader, p_reader.name + " is linked to a missing operator.");
+		return zero_literal(p_type);
+	}
+	LocalVector<VFXOperator::Port> outputs;
+	source->get_output_ports(outputs);
+	int index = -1;
+	for (uint32_t i = 0; i < outputs.size(); i++) {
+		if (outputs[i].name == p_output) {
+			index = i;
+			break;
+		}
+	}
+	if (index == -1) {
+		_reader_error(p_reader, vformat("%s is linked to %s.%s, which does not exist.", p_reader.name, source->get_operator_name(), p_output));
+		return zero_literal(p_type);
+	}
+	// Checked before the source is expanded: nothing would read it.
+	const VFXOperator::PortType output_type = outputs[index].type;
+	String ret;
+	if (!_convert(String(), output_type, p_type, ret)) {
+		_reader_error(p_reader, vformat("%s expects a %s but %s.%s is a %s.", p_reader.name, VFXOperator::get_port_type_name(p_type), source->get_operator_name(), p_output, VFXOperator::get_port_type_name(output_type)));
+		return zero_literal(p_type);
+	}
+
+	const int expansion = _expand_operator(p_operator);
+	if (expansion == -1 || expansions[expansion].failed) {
+		return zero_literal(p_type);
+	}
+	_convert(expansions[expansion].outputs[index], output_type, p_type, ret);
+	return ret;
+}
+
+int VFXCodeBuilder::_expand_operator(int p_operator) {
+	for (uint32_t i = 0; i < expansions.size(); i++) {
+		if (expansions[i].operator_id == p_operator) {
+			return i;
+		}
+	}
+	// Reached again while its own inputs are being expanded: one error about every operator of the
+	// cycle, in the order the walk entered them. A walk that enters the same cycle at another
+	// operator finds it reported already.
+	const int64_t entered = expanding.find(p_operator);
+	if (entered != -1) {
+		LocalVector<int> cycle;
+		PackedStringArray names;
+		for (uint32_t i = entered; i < expanding.size(); i++) {
+			cycle.push_back(expanding[i]);
+			names.push_back(emitter->get_operator(expanding[i])->get_operator_name());
+		}
+		for (const ErrorSource &source : error_sources) {
+			if (!source.cycle || source.operators.size() != cycle.size()) {
+				continue;
+			}
+			bool same = true;
+			for (uint32_t i = 0; same && i < cycle.size(); i++) {
+				same = source.operators.has(cycle[i]);
+			}
+			if (same) {
+				return -1;
+			}
+		}
+		const uint32_t reported = error_sources.size();
+		_add_error(vformat("Operators form a cycle: %s.", String(", ").join(names)), nullptr, cycle);
+		if (error_sources.size() > reported) {
+			error_sources[reported].cycle = true;
+		}
+		return -1;
+	}
+
+	// The caller has found it.
+	const Ref<VFXOperator> op = emitter->get_operator(p_operator);
+	const LocalVector<int> about_it({ p_operator });
+	Expansion expansion;
+	expansion.operator_id = p_operator;
+	LocalVector<VFXOperator::Port> output_ports;
+	op->get_output_ports(output_ports);
+
+	if (!(op->get_supported_stages() & stage)) {
+		_add_error(vformat("%s: Not available in %s (read by %s.%s).", op->get_operator_name(), stage_name(stage), link_block ? link_block->get_block_name() : String(), link_property), nullptr, about_it);
+		expansion.failed = true;
+		expansions.push_back(expansion);
+		return expansions.size() - 1;
+	}
+
+	// Depth first, in port order.
+	expanding.push_back(p_operator);
+	LocalVector<VFXOperator::Port> input_ports;
+	op->get_input_ports(input_ports);
+	LocalVector<String> inputs;
+	for (const VFXOperator::Port &port : input_ports) {
+		int source = -1;
+		StringName output;
+		if (port.linkable && op->get_input_link(port.name, source, output)) {
+			LinkReader reader;
+			reader.name = op->get_operator_name() + ": Input " + String(port.name);
+			reader.operator_id = p_operator;
+			inputs.push_back(_link_value(reader, source, output, port.type));
+		} else if (port.required) {
+			_add_error(vformat("%s: Input %s must be connected.", op->get_operator_name(), port.name), nullptr, about_it);
+			inputs.push_back(zero_literal(port.type));
+		} else {
+			inputs.push_back(_constant_uniform(p_operator, port, op->get_input_constant(port.name)));
+		}
+	}
+	expanding.resize(expanding.size() - 1);
+
+	generating = op.ptr();
+	generating_id = p_operator;
+	op->generate(*this, inputs, expansion.outputs);
+	generating = nullptr;
+	generating_id = -1;
+	if (expansion.outputs.size() != output_ports.size()) {
+		ERR_PRINT(vformat("%s generated %d outputs for its %d output ports.", op->get_operator_name(), expansion.outputs.size(), output_ports.size()));
+		const uint32_t generated = expansion.outputs.size();
+		expansion.outputs.resize(output_ports.size());
+		for (uint32_t i = generated; i < output_ports.size(); i++) {
+			expansion.outputs[i] = zero_literal(output_ports[i].type);
+		}
+	}
+	// Each output is evaluated once, however many consumers read it: one consumer pasting the
+	// expression of another would double the code at every level of a shared chain.
+	for (uint32_t i = 0; i < output_ports.size(); i++) {
+		if (expansion.outputs[i].is_valid_ascii_identifier()) {
+			continue;
+		}
+		const String name = local(VFXOperator::get_glsl_type(output_ports[i].type), "o" + itos(p_operator) + "_" + String(output_ports[i].name));
+		line(name + " = " + expansion.outputs[i] + ";");
+		expansion.outputs[i] = name;
+	}
+	expansions.push_back(expansion);
+	return expansions.size() - 1;
 }
 
 void VFXCodeBuilder::declare_attribute(const StringName &p_name, Variant::Type p_type) {
@@ -484,6 +765,18 @@ String VFXCodeBuilder::attribute(const StringName &p_name) const {
 String VFXCodeBuilder::random() {
 	random_used[stage == VFXBlock::STAGE_INIT ? 0 : 1] = true;
 	return "vfx_random(vfx_seed)";
+}
+
+String VFXCodeBuilder::particle_random(int p_components) {
+	ERR_FAIL_COND_V(p_components < 1 || p_components > 4, "0.0");
+	add_function("vfx_particle_random", PARTICLE_RANDOM_FUNCTION);
+	const uint32_t operator_hash = hash_murmur3_one_32(uint32_t(generating_id));
+	String ret;
+	for (int i = 0; i < p_components; i++) {
+		const uint32_t salt = hash_murmur3_one_32(uint32_t(i), operator_hash) & 0x7fffffff;
+		ret += String(i > 0 ? ", " : "") + "vfx_particle_random(NUMBER, RANDOM_SEED, uint(" + itos(salt) + "))";
+	}
+	return p_components == 1 ? ret : "vec" + itos(p_components) + "(" + ret + ")";
 }
 
 String VFXCodeBuilder::local(const String &p_glsl_type, const String &p_hint) {
@@ -613,6 +906,9 @@ String VFXCodeBuilder::_uniforms() const {
 	}
 	for (const TextureUniform &uniform : texture_uniforms) {
 		ret += "uniform sampler2D " + uniform.name + uniform.hint + ";\n";
+	}
+	for (const VFXUsedConstant &constant : constants) {
+		ret += "uniform " + VFXOperator::get_glsl_type(constant.type) + " " + constant.uniform + (constant.type == VFXOperator::PORT_COLOR ? " : source_color" : "") + ";\n";
 	}
 	return ret;
 }
@@ -817,7 +1113,7 @@ VFXCompileResult VFXCompiler::compile_emitter(const VFXSystem *p_system, int p_e
 	for (uint32_t i = 0; i < builder.error_sources.size(); i++) {
 		const bool from_output = int(i) >= output_errors_from && int(i) < output_errors_to;
 		const VFXCodeBuilder::ErrorSource &source = builder.error_sources[i];
-		result.error_entries.push_back(make_error(emitter.ptr(), builder.errors[i], source.block, source.stage, from_output ? VFXCompileError::SOURCE_OUTPUT : VFXCompileError::SOURCE_EMITTER));
+		result.error_entries.push_back(make_error(emitter.ptr(), builder.errors[i], source.block, source.stage, source.operators, from_output ? VFXCompileError::SOURCE_OUTPUT : VFXCompileError::SOURCE_EMITTER));
 	}
 	for (uint32_t i = 0; i < builder.parameter_used.size(); i++) {
 		if (builder.parameter_used[i]) {
@@ -829,6 +1125,7 @@ VFXCompileResult VFXCompiler::compile_emitter(const VFXSystem *p_system, int p_e
 			result.textures[uniform.name] = uniform.texture;
 		}
 	}
+	result.constants = builder.constants;
 
 	// Last line of defence: never hand out source the shader language rejects.
 	if (result.errors.is_empty() && ShaderTypes::get_singleton()) {
@@ -839,11 +1136,11 @@ VFXCompileResult VFXCompiler::compile_emitter(const VFXSystem *p_system, int p_e
 			int range = -1;
 			if (blame_user_code(result.code, user_code_ranges, user_error, range)) {
 				result.errors.push_back(user_error);
-				result.error_entries.push_back(make_error(emitter.ptr(), user_error, user_code_ranges[range].block, user_code_ranges[range].stage, VFXCompileError::SOURCE_EMITTER));
+				result.error_entries.push_back(make_error(emitter.ptr(), user_error, user_code_ranges[range].block, user_code_ranges[range].stage, LocalVector<int>(), VFXCompileError::SOURCE_EMITTER));
 			} else {
 				const String message = vformat("Generated shader is invalid: %s (line %d).", shader_error, shader_line);
 				result.errors.push_back(message);
-				result.error_entries.push_back(make_error(emitter.ptr(), message, nullptr, VFXBlock::STAGE_INIT, VFXCompileError::SOURCE_EMITTER));
+				result.error_entries.push_back(make_error(emitter.ptr(), message, nullptr, VFXBlock::STAGE_INIT, LocalVector<int>(), VFXCompileError::SOURCE_EMITTER));
 			}
 		}
 	}

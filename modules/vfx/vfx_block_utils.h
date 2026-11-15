@@ -31,6 +31,7 @@
 #pragma once
 
 #include "core/string/ustring.h"
+#include "core/variant/dictionary.h"
 #include "scene/resources/gradient_texture.h"
 
 class VFXBlock;
@@ -70,6 +71,14 @@ String unit_vector(VFXCodeBuilder &p_builder, const String &p_u_height = String(
 // module's gradient textures keep HDR colours (make_gradient_texture()).
 String sample_gradient(VFXCodeBuilder &p_builder, const String &p_sampler, const String &p_coordinate);
 
+// The GLSL functions vfx_noise_corner() and vfx_noise(): value noise in [-1, 1], smoothly
+// interpolated between hashed lattice points. Register them with add_function("vfx_noise", ...).
+extern const char *const NOISE_FUNCTIONS;
+
+// Three independent samples of vfx_noise() around the field (a vec3 expression, evaluated three
+// times: pass a local), as a vec3 expression.
+String noise_vector(const String &p_field);
+
 // A new GradientTexture1D for the module's gradients: it keeps colours above 1 (HDR), which an
 // 8-bit texture would clamp.
 Ref<GradientTexture1D> make_gradient_texture();
@@ -78,5 +87,22 @@ Ref<GradientTexture1D> make_gradient_texture();
 // read out of the Inspector, unless it is bound (its binding is shown with it and can be removed
 // there). The property stays saved. Never pass `false` for a property the generated code reads.
 void hide_unless_bound(const VFXBlock *p_block, PropertyInfo &p_property, bool p_used);
+
+// Whether the Variant is a String or a StringName.
+bool is_name(const Variant &p_value);
+
+// The links of a block or an operator: a Dictionary from a name (a property or an input port)
+// to [operator id (int) >= 1, output port name (StringName)], in insertion order. These
+// helpers are the one place that knows the format.
+
+// Sets the link of `p_name`, keeping its position if it had one. Returns whether the link
+// changed. An empty name, an id below 1 or an empty output is an error and changes nothing.
+bool set_link(Dictionary &r_links, const StringName &p_name, int p_operator, const StringName &p_output);
+// The link of `p_name`, if it has a valid one.
+bool get_link(const Dictionary &p_links, const StringName &p_name, int &r_operator, StringName &r_output);
+// Replaces the links by the valid entries of `p_links` (each invalid one is skipped with an
+// error). `p_kind` names what the keys are in that message ("property", "port"). Returns
+// whether the set of linked names changed, which is what the Inspector shows.
+bool replace_links(Dictionary &r_links, const Dictionary &p_links, const char *p_kind);
 
 } // namespace VFXBlockUtils

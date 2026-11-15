@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="VFXOperatorConstant" inherits="VFXOperatorTyped" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		An operator whose output is a value typed in.
+	</brief_description>
+	<description>
+		Outputs its input [code]value[/code] as it is. The value is a constant of the operator and has no port: it cannot be linked, only edited, which makes this operator the way to feed one value to several others. Its [code]value[/code] output has the type [member VFXOperatorTyped.type].
+		Like any constant, the value is a shader uniform: editing it (see [method VFXOperator.set_input_constant]) never recompiles the shader. A [constant VFXOperator.PORT_COLOR] value is entered in sRGB and reaches the shader linear.
+	</description>
+	<tutorials>
+	</tutorials>
+</class>

@@ -1,0 +1,124 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="VFXOperator" inherits="Resource" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		Abstract base class of the operators that compute values for the blocks of a [VFXEmitter].
+	</brief_description>
+	<description>
+		An operator is a node of an emitter's operator graph. It has input ports and output ports, each of a [enum PortType], and computes its outputs from its inputs. A [VFXOperator] cannot be created itself; its subclasses are the built-in operators. An input is either a constant of the operator or a link to the output port of another operator of the same emitter; a property of a block can be linked to an output port in the same way, see [method VFXBlock.link_property].
+		A port is addressed by its name everywhere: in links, in constants and in the generated shader. An operator describes its ports from its current settings, so a setting such as a type can change them.
+		Values flowing through the graph are linear. A [constant PORT_COLOR] constant is entered in sRGB, like any colour, and reaches the shader linear.
+		[b]Constants.[/b] Every input port that is not a required one has a constant, shown in the Inspector as [code]inputs/&lt;port&gt;[/code] while the port is not linked. A constant keeps four components whatever the type of its port is, so a change of type and back (an undo) loses nothing; the Inspector edits the components its port shows. Editing a constant emits only [signal constant_changed], never [signal Resource.changed]: the value reaches the running effect as a shader uniform and nothing is recompiled.
+		[b]Links.[/b] A link joins an input port to an output port of another operator, by the operator's id in the emitter (at least 1). Editing a link, like any setting other than a constant, emits [signal Resource.changed]. A linked input hides its constant in the Inspector; the constant stays saved.
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="clear_input_link">
+			<return type="void" />
+			<param index="0" name="port" type="StringName" />
+			<description>
+				Removes the link of the input port [param port], if there is one, and emits [signal Resource.changed]. The input uses its constant again.
+			</description>
+		</method>
+		<method name="constant_to_variant" qualifiers="static">
+			<return type="Variant" />
+			<param index="0" name="value" type="Vector4" />
+			<param index="1" name="type" type="int" enum="VFXOperator.PortType" />
+			<description>
+				Returns the constant [param value] as the value its port type is edited with: a [float] ([code]x[/code]) for [constant PORT_FLOAT], a [Vector2], a [Vector3] or the [Vector4] itself, and a [Color] [code](x, y, z, w)[/code] for [constant PORT_COLOR].
+			</description>
+		</method>
+		<method name="get_glsl_type" qualifiers="static">
+			<return type="String" />
+			<param index="0" name="type" type="int" enum="VFXOperator.PortType" />
+			<description>
+				Returns the GLSL type of a port of [param type]: [code]"float"[/code], [code]"vec2"[/code], [code]"vec3"[/code] or [code]"vec4"[/code] (for both [constant PORT_VECTOR4] and [constant PORT_COLOR]).
+			</description>
+		</method>
+		<method name="get_input_constant" qualifiers="const">
+			<return type="Vector4" />
+			<param index="0" name="port" type="StringName" />
+			<description>
+				Returns the constant of the input port [param port]: the stored value, else the default of the port, else a zero vector (also for a port the operator does not have).
+			</description>
+		</method>
+		<method name="get_operator_name" qualifiers="const">
+			<return type="String" />
+			<description>
+				Returns the name of the operator as the editor shows it and as errors name it, for example [code]"Binary"[/code].
+			</description>
+		</method>
+		<method name="get_port_type_name" qualifiers="static">
+			<return type="String" />
+			<param index="0" name="type" type="int" enum="VFXOperator.PortType" />
+			<description>
+				Returns the name of a port type as the editor shows it: [code]"Float"[/code], [code]"Vector2"[/code], [code]"Vector3"[/code], [code]"Vector4"[/code] or [code]"Color"[/code].
+			</description>
+		</method>
+		<method name="get_supported_stages" qualifiers="const">
+			<return type="int" />
+			<description>
+				Returns the stages the operator can be used in, as a bitmask of [enum VFXBlock.Stage] values. Both, unless the operator reads something that only exists in one stage.
+			</description>
+		</method>
+		<method name="rename_parameter">
+			<return type="bool" />
+			<param index="0" name="from" type="StringName" />
+			<param index="1" name="to" type="StringName" />
+			<description>
+				Renames the parameter of the [VFXSystem] that the operator reads from [param from] to [param to], and returns whether anything changed (and so whether [signal Resource.changed] was emitted). An operator that reads no parameter returns [code]false[/code].
+			</description>
+		</method>
+		<method name="set_input_constant">
+			<return type="void" />
+			<param index="0" name="port" type="StringName" />
+			<param index="1" name="value" type="Vector4" />
+			<description>
+				Sets the constant of the input port [param port]. Emits [signal constant_changed] if the value differs from the current one; it never emits [signal Resource.changed].
+			</description>
+		</method>
+		<method name="set_input_link">
+			<return type="void" />
+			<param index="0" name="port" type="StringName" />
+			<param index="1" name="operator" type="int" />
+			<param index="2" name="output" type="StringName" />
+			<description>
+				Links the input port [param port] to the output port [param output] of the operator with the id [param operator] (at least 1) in the same emitter. An earlier link of the port is replaced. Linking what the port is already linked to is not an edit. A name that is empty, or an id below 1, is an error. Emits [signal Resource.changed].
+				A link to a port that the operator at that id does not have is reported when the emitter is compiled.
+			</description>
+		</method>
+	</methods>
+	<members>
+		<member name="constants" type="Dictionary" setter="set_constants" getter="get_constants" default="{}">
+			The constants of the operator as a dictionary from input port names ([StringName]) to [Vector4], in the order they were set. This is the saved form of the constants and is not shown in the Inspector; use [method set_input_constant]. An entry that is not a port name mapped to a [Vector4] is skipped with an error. Emits [signal constant_changed] for each port whose value changed, never [signal Resource.changed].
+		</member>
+		<member name="links" type="Dictionary" setter="set_links" getter="get_links" default="{}">
+			The links of the operator as a dictionary from input port names ([StringName]) to pairs [code][operator id, output port name][/code], in the order the links were made. This is the saved form of the links and is not shown in the Inspector; use [method set_input_link] and [method clear_input_link]. An entry that is not a port name mapped to such a pair, with an id of at least 1 and a non-empty port name, is skipped with an error.
+		</member>
+	</members>
+	<signals>
+		<signal name="constant_changed">
+			<param index="0" name="port" type="StringName" />
+			<description>
+				Emitted when the constant of the input port [param port] changed. [signal Resource.changed] is not emitted for a constant.
+			</description>
+		</signal>
+	</signals>
+	<constants>
+		<constant name="PORT_FLOAT" value="0" enum="PortType">
+			A single [float]. GLSL [code skip-lint]float[/code].
+		</constant>
+		<constant name="PORT_VECTOR2" value="1" enum="PortType">
+			A [Vector2]. GLSL [code]vec2[/code].
+		</constant>
+		<constant name="PORT_VECTOR3" value="2" enum="PortType">
+			A [Vector3]. GLSL [code]vec3[/code].
+		</constant>
+		<constant name="PORT_VECTOR4" value="3" enum="PortType">
+			A [Vector4]. GLSL [code]vec4[/code].
+		</constant>
+		<constant name="PORT_COLOR" value="4" enum="PortType">
+			A [Color]. GLSL [code]vec4[/code], like [constant PORT_VECTOR4]; it differs in that its constant is edited with a colour picker and entered in sRGB.
+		</constant>
+	</constants>
+</class>

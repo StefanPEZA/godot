@@ -152,6 +152,7 @@ void VFXInstance3D::set_system(const Ref<VFXSystem> &p_system) {
 	if (system.is_valid()) {
 		system->disconnect_changed(callable_mp(this, &VFXInstance3D::_system_changed));
 		system->disconnect(SNAME("shaders_changed"), callable_mp(this, &VFXInstance3D::_shaders_changed));
+		system->disconnect(SNAME("operator_constant_changed"), callable_mp(this, &VFXInstance3D::_operator_constant_changed));
 	}
 	// The nodes of another system are never reused, even for an emitter both systems share: their
 	// materials hold the other system's shaders.
@@ -160,6 +161,7 @@ void VFXInstance3D::set_system(const Ref<VFXSystem> &p_system) {
 	if (system.is_valid()) {
 		system->connect_changed(callable_mp(this, &VFXInstance3D::_system_changed));
 		system->connect(SNAME("shaders_changed"), callable_mp(this, &VFXInstance3D::_shaders_changed));
+		system->connect(SNAME("operator_constant_changed"), callable_mp(this, &VFXInstance3D::_operator_constant_changed));
 	}
 	// No system: its particles went with the nodes, so the effect ends as with stop(true).
 	const bool finish = system.is_null() && (playing || tail_pending);
@@ -247,6 +249,10 @@ void VFXInstance3D::_refresh_shaders() {
 		if (overtaken(i)) {
 			return;
 		}
+		const LocalVector<VFXUsedConstant> constants = source->get_emitter_constant_snapshot(i);
+		if (overtaken(i)) {
+			return;
+		}
 		EmitterNode &entry = emitter_nodes[i];
 		if (entry.material->get_shader() != shader) {
 			entry.material->set_shader(shader);
@@ -255,6 +261,10 @@ void VFXInstance3D::_refresh_shaders() {
 			_write_parameter(entry, parameter, !has_parameter(entry.parameters, parameter.name));
 		}
 		entry.parameters = parameters;
+		for (const VFXUsedConstant &constant : constants) {
+			_write_constant(entry, constant);
+		}
+		entry.constants = constants;
 	}
 	// An emitter that got its first shader starts spawning, and can now be an event target.
 	for (int i = 0; i < _node_count(); i++) {
@@ -378,8 +388,15 @@ VFXInstance3D::EmitterNode VFXInstance3D::_create_emitter_node(int p_index) {
 	if (overtaken()) {
 		return entry;
 	}
+	entry.constants = source->get_emitter_constant_snapshot(p_index);
+	if (overtaken()) {
+		return entry;
+	}
 	for (const VFXSystem::UsedParameter &parameter : entry.parameters) {
 		_write_parameter(entry, parameter, true);
+	}
+	for (const VFXUsedConstant &constant : entry.constants) {
+		_write_constant(entry, constant);
 	}
 	entry.node->set_process_material(entry.material);
 
@@ -480,6 +497,11 @@ void VFXInstance3D::_configure_emitter_node(int p_index, EmitterNode &p_entry) {
 	for (const VFXSystem::UsedParameter &parameter : p_entry.parameters) {
 		_write_parameter(p_entry, parameter, false);
 	}
+	// So may the operators: one that is restored (an undo of its removal) is read again, though the
+	// code, and so the shader, is the same.
+	for (const VFXUsedConstant &constant : p_entry.constants) {
+		_write_constant(p_entry, constant);
+	}
 }
 
 bool VFXInstance3D::_is_event_link_valid(int p_index) const {
@@ -568,6 +590,49 @@ void VFXInstance3D::_write_parameter_everywhere(const StringName &p_name) {
 		for (const VFXSystem::UsedParameter &parameter : entry.parameters) {
 			if (parameter.name == p_name) {
 				_write_parameter(entry, parameter, false);
+			}
+		}
+	}
+}
+
+// Operator constants.
+
+void VFXInstance3D::_write_constant(EmitterNode &p_entry, const VFXUsedConstant &p_constant) {
+	const VFXEmitter *emitter = Object::cast_to<VFXEmitter>(ObjectDB::get_instance(p_entry.emitter));
+	const Ref<VFXOperator> op = emitter && emitter->has_operator(p_constant.operator_id) ? emitter->get_operator(p_constant.operator_id) : Ref<VFXOperator>();
+	VFXOperator::Port port;
+	const bool live = op.is_valid() && op->find_input_port(p_constant.port, port);
+	// The last good shader may still read a constant whose operator is gone: the snapshot has the
+	// latest value it had, the same for every instance. As the type the shader was compiled with,
+	// which a retype not compiled yet does not change.
+	const Variant value = VFXOperator::constant_to_variant(live ? op->get_input_constant(p_constant.port) : p_constant.value, p_constant.type);
+	const StringName uniform = p_constant.uniform;
+	if (p_entry.material->get_shader_parameter(uniform) != value) {
+		p_entry.material->set_shader_parameter(uniform, value);
+	}
+}
+
+void VFXInstance3D::_operator_constant_changed(const Ref<VFXEmitter> &p_emitter, int p_operator, const StringName &p_port) {
+	if (p_emitter.is_null()) {
+		return;
+	}
+	// Only the constants the node's shader reads. The list may be a step behind the system (or
+	// empty while the nodes are rebuilt): every node gets the live values when it is configured
+	// after the rebuild.
+	// The node's copy of the snapshot follows the edit like the system's, so the value stays once the
+	// operator is gone.
+	const Ref<VFXOperator> op = p_emitter->has_operator(p_operator) ? p_emitter->get_operator(p_operator) : Ref<VFXOperator>();
+	const ObjectID emitter = p_emitter->get_instance_id();
+	for (EmitterNode &entry : emitter_nodes) {
+		if (entry.emitter != emitter || entry.material.is_null()) {
+			continue;
+		}
+		for (VFXUsedConstant &constant : entry.constants) {
+			if (constant.operator_id == p_operator && constant.port == p_port) {
+				if (op.is_valid()) {
+					constant.value = op->get_input_constant(p_port);
+				}
+				_write_constant(entry, constant);
 			}
 		}
 	}

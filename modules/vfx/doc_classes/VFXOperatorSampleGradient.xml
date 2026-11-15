@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="VFXOperatorSampleGradient" inherits="VFXOperator" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		An operator that samples a gradient.
+	</brief_description>
+	<description>
+		Outputs the colour of a [Gradient] at [code]t[/code] (a [constant VFXOperator.PORT_FLOAT] input, [code]0.0[/code] by default) as a [constant VFXOperator.PORT_COLOR] [code]color[/code], converted from sRGB to linear like a constant colour. Colours above 1 are kept. The gradient is the one in [member gradient], or the [constant VFXSystem.PARAM_GRADIENT] parameter named by [member parameter_name], which wins when it is set.
+		The operator owns a [GradientTexture1D] that wraps [member gradient], and the shader samples that texture. The texture follows edits of the gradient, and replacing the gradient by another one, without any recompile. Only going from no gradient to a gradient or back changes the generated code, and so emits [signal Resource.changed]. Setting [member parameter_name] does too.
+		These are errors on the operator, and the emitter keeps its last good shader:
+		- [code]Sample Gradient: No gradient.[/code] when there is neither a [member parameter_name] nor a [member gradient].
+		- [code]Sample Gradient: Missing parameter &lt;name&gt;.[/code] when the system has no such parameter.
+		- [code]Sample Gradient: Parameter &lt;name&gt; is a &lt;Type&gt;, not a Gradient.[/code] when the parameter is not a gradient.
+		[method VFXSystem.rename_parameter] renames the parameter read here too.
+	</description>
+	<tutorials>
+	</tutorials>
+	<members>
+		<member name="gradient" type="Gradient" setter="set_gradient" getter="get_gradient">
+			The gradient to sample, unless [member parameter_name] is set.
+		</member>
+		<member name="parameter_name" type="StringName" setter="set_parameter_name" getter="get_parameter_name" default="&amp;&quot;&quot;">
+			The name of a [constant VFXSystem.PARAM_GRADIENT] parameter of the system to sample instead of [member gradient]. Empty to use [member gradient].
+		</member>
+	</members>
+</class>

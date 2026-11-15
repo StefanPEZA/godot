@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="VFXOperatorNoise" inherits="VFXOperator" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		An operator that outputs value noise at a position.
+	</brief_description>
+	<description>
+		Outputs smooth value noise between [code]-1.0[/code] and [code]1.0[/code] at the point [code]position * frequency + offset[/code]. The noise is the one the [VFXBlockTurbulence] block pushes particles with: it is interpolated between hashed lattice points, so it is the same at a given point on every frame and for every particle.
+		The inputs are [code]position[/code] (a [constant VFXOperator.PORT_VECTOR3], required), [code]frequency[/code] (a [constant VFXOperator.PORT_FLOAT], [code]1.0[/code] by default) and [code]offset[/code] (a [constant VFXOperator.PORT_VECTOR3], zero by default). Link [code]position[/code] to an attribute such as the position of the particle, and [code]offset[/code] to the time to make the field drift.
+		The [code]value[/code] output is a [constant VFXOperator.PORT_FLOAT] by default, and a [constant VFXOperator.PORT_VECTOR3] of three independent noise values when [member vector] is [code]true[/code].
+	</description>
+	<tutorials>
+	</tutorials>
+	<members>
+		<member name="vector" type="bool" setter="set_vector" getter="is_vector" default="false">
+			If [code]true[/code], the [code]value[/code] output is a [constant VFXOperator.PORT_VECTOR3] of three independent noise values. Otherwise it is a single [constant VFXOperator.PORT_FLOAT]. Changing it changes the output port, so it recompiles the shader.
+		</member>
+	</members>
+</class>

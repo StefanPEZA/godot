@@ -60,6 +60,43 @@ Callable VFXSystem::_emitter_callable(const Ref<VFXEmitter> &p_emitter) {
 	return callable_mp(this, &VFXSystem::_emitter_changed).bind(p_emitter->get_instance_id());
 }
 
+Callable VFXSystem::_emitter_constant_callable(const Ref<VFXEmitter> &p_emitter) {
+	return callable_mp(this, &VFXSystem::_operator_constant_changed).bind(p_emitter->get_instance_id());
+}
+
+void VFXSystem::_connect_emitter(const Ref<VFXEmitter> &p_emitter) {
+	p_emitter->connect_changed(_emitter_callable(p_emitter));
+	p_emitter->connect(SNAME("operator_constant_changed"), _emitter_constant_callable(p_emitter));
+}
+
+void VFXSystem::_disconnect_emitter(const Ref<VFXEmitter> &p_emitter) {
+	p_emitter->disconnect_changed(_emitter_callable(p_emitter));
+	p_emitter->disconnect(SNAME("operator_constant_changed"), _emitter_constant_callable(p_emitter));
+}
+
+void VFXSystem::_operator_constant_changed(int p_operator, const StringName &p_port, ObjectID p_emitter) {
+	// Neither `changed` nor a dirty mark: a constant is a shader uniform, not code.
+	VFXEmitter *emitter = Object::cast_to<VFXEmitter>(ObjectDB::get_instance(p_emitter));
+	if (!emitter) {
+		return;
+	}
+	// The snapshot follows the edit, so an instance created after the operator is removed gets the
+	// value the others show. Nothing is compiled.
+	if (emitter->has_operator(p_operator)) {
+		const Vector4 value = emitter->get_operator(p_operator)->get_input_constant(p_port);
+		MutexLock lock(cache_mutex);
+		EmitterShader *entry = shader_cache.getptr(p_emitter);
+		if (entry) {
+			for (VFXUsedConstant &constant : entry->result.constants) {
+				if (constant.operator_id == p_operator && constant.port == p_port) {
+					constant.value = value;
+				}
+			}
+		}
+	}
+	emit_signal(SNAME("operator_constant_changed"), emitter, p_operator, p_port);
+}
+
 void VFXSystem::_emitter_changed(ObjectID p_emitter) {
 	if (batching) {
 		return;
@@ -325,6 +362,20 @@ LocalVector<VFXSystem::UsedParameter> VFXSystem::get_emitter_parameter_snapshot(
 	return ret;
 }
 
+LocalVector<VFXUsedConstant> VFXSystem::get_emitter_constant_snapshot(int p_index) {
+	LocalVector<VFXUsedConstant> ret;
+	bool announce = false;
+	{
+		MutexLock lock(cache_mutex);
+		const EmitterShader *entry = _get_compiled(p_index, announce);
+		if (entry) {
+			ret = entry->result.constants;
+		}
+	}
+	_announce(announce);
+	return ret;
+}
+
 void VFXSystem::recompile_now() {
 	bool changed = false;
 	{
@@ -382,7 +433,7 @@ void VFXSystem::add_emitter(const Ref<VFXEmitter> &p_emitter, int p_position) {
 	}
 	const int old_count = emitters.size();
 	emitters.insert(p_position, p_emitter);
-	p_emitter->connect_changed(_emitter_callable(p_emitter));
+	_connect_emitter(p_emitter);
 	// The emitters behind the new one moved up by one: their event links follow them.
 	batching = true;
 	for (const Ref<VFXEmitter> &emitter : emitters) {
@@ -411,7 +462,7 @@ void VFXSystem::_remove_event_targets(int p_removed, int p_old_count) {
 void VFXSystem::remove_emitter(int p_index) {
 	ERR_FAIL_INDEX(p_index, emitters.size());
 	const int old_count = emitters.size();
-	emitters[p_index]->disconnect_changed(_emitter_callable(emitters[p_index]));
+	_disconnect_emitter(emitters[p_index]);
 	emitters.remove_at(p_index);
 	_remove_event_targets(p_index, old_count);
 	emit_changed();
@@ -449,7 +500,7 @@ Ref<VFXEmitter> VFXSystem::get_emitter(int p_index) const {
 
 void VFXSystem::_set_emitters(const TypedArray<VFXEmitter> &p_emitters) {
 	for (const Ref<VFXEmitter> &emitter : emitters) {
-		emitter->disconnect_changed(_emitter_callable(emitter));
+		_disconnect_emitter(emitter);
 	}
 	emitters.clear();
 
@@ -461,7 +512,7 @@ void VFXSystem::_set_emitters(const TypedArray<VFXEmitter> &p_emitters) {
 		}
 		ERR_CONTINUE_MSG(emitters.has(emitter), "The emitter is already in this system.");
 		emitters.push_back(emitter);
-		emitter->connect_changed(_emitter_callable(emitter));
+		_connect_emitter(emitter);
 	}
 	emit_changed();
 }
@@ -569,6 +620,9 @@ Error VFXSystem::rename_parameter(const StringName &p_from, const StringName &p_
 			for (const Ref<VFXBlock> &block : emitter->get_blocks(stage)) {
 				block->rename_bound_parameter(p_from, p_to);
 			}
+		}
+		for (const int id : emitter->get_operator_ids()) {
+			emitter->get_operator(id)->rename_parameter(p_from, p_to);
 		}
 	}
 	batching = false;
@@ -720,6 +774,10 @@ LocalVector<VFXCompileError> VFXSystem::validate_emitter_entries(int p_index) co
 				continue;
 			}
 			for (const KeyValue<Variant, Variant> &binding : block->get_bindings()) {
+				// A linked property reads an operator, not its parameter.
+				if (block->is_linked(binding.key)) {
+					continue;
+				}
 				const StringName parameter = binding.value;
 				if (find_parameter(parameter) != -1) {
 					continue;
@@ -805,6 +863,7 @@ void VFXSystem::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("recompile_now"), &VFXSystem::recompile_now);
 
 	ADD_SIGNAL(MethodInfo("shaders_changed"));
+	ADD_SIGNAL(MethodInfo("operator_constant_changed", PropertyInfo(Variant::OBJECT, "emitter", PROPERTY_HINT_RESOURCE_TYPE, "VFXEmitter"), PropertyInfo(Variant::INT, "operator_id"), PropertyInfo(Variant::STRING_NAME, "port")));
 
 	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "emitters", PROPERTY_HINT_ARRAY_TYPE, MAKE_RESOURCE_TYPE_HINT("VFXEmitter")), "set_emitters", "get_emitters");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "duration", PROPERTY_HINT_RANGE, "0,600,0.01,or_greater,suffix:s"), "set_duration", "get_duration");

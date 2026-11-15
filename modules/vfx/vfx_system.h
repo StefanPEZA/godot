@@ -92,7 +92,9 @@ private:
 
 	struct EmitterShader {
 		Ref<Shader> shader; // Null until the first good compile, then always the same object.
-		VFXCompileResult result; // Of the last good compile.
+		// Of the last good compile, including the operator constants its shader reads (their values
+		// follow later edits, see _operator_constant_changed()).
+		VFXCompileResult result;
 		LocalVector<UsedParameter> parameters; // Of the last good compile, in parameter order.
 		PackedStringArray errors; // Of the latest compile.
 		LocalVector<VFXCompileError> error_entries; // The same, with their sources.
@@ -142,6 +144,12 @@ private:
 	void _announce(bool p_announce);
 
 	Callable _emitter_callable(const Ref<VFXEmitter> &p_emitter);
+	Callable _emitter_constant_callable(const Ref<VFXEmitter> &p_emitter);
+	void _connect_emitter(const Ref<VFXEmitter> &p_emitter);
+	void _disconnect_emitter(const Ref<VFXEmitter> &p_emitter);
+	// Forwards an operator constant edit of an emitter; not a `changed`, nothing is marked dirty. The
+	// cached constants of the emitter's last good compile take the new value.
+	void _operator_constant_changed(int p_operator, const StringName &p_port, ObjectID p_emitter);
 	void _emitter_changed(ObjectID p_emitter);
 	// Shifts the event targets of the emitters after one was removed or moved.
 	void _remove_event_targets(int p_removed, int p_old_count);
@@ -229,6 +237,10 @@ public:
 	LocalVector<StringName> get_emitter_used_parameters(int p_index);
 	// The same with the type and default each parameter had at that compile.
 	LocalVector<UsedParameter> get_emitter_parameter_snapshot(int p_index);
+	// The operator constants the last good shader of the emitter reads, in declaration order, with
+	// the type each had at that compile and the latest value it had while its operator was in the
+	// emitter (an edit updates it without a compile). Not bound.
+	LocalVector<VFXUsedConstant> get_emitter_constant_snapshot(int p_index);
 	// Compiles every out-of-date or never-compiled emitter now instead of at the deferred call.
 	void recompile_now();
 };

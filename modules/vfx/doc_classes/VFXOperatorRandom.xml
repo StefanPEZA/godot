@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="VFXOperatorRandom" inherits="VFXOperatorTyped" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		An operator that outputs a random number between [code]min[/code] and [code]max[/code] that belongs to the particle.
+	</brief_description>
+	<description>
+		Outputs a value between its inputs [code]min[/code] (default [code]0[/code]) and [code]max[/code] (default [code]1[/code]) that is random per particle but never changes for it: it is the same in the Initialize and the Update stage and wherever the operator is read, from one frame to the next. A vector type draws one number per component.
+		The number is a hash of the particle's number, the seed of the system and a salt, which is a hash of the operator's id in its emitter (and, for a vector, of the component). Two Random operators of an emitter are so independent of each other, and the operator does not take part in the random sequence the blocks draw from: adding it to an emitter does not change the values the blocks get.
+	</description>
+	<tutorials>
+	</tutorials>
+</class>

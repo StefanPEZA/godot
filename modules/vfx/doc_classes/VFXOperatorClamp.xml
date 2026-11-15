@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="VFXOperatorClamp" inherits="VFXOperatorTyped" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		An operator that holds a value between a minimum and a maximum.
+	</brief_description>
+	<description>
+		Outputs [code]result[/code], the input [code]x[/code], which must be connected, held between [code]min[/code] (default [code]0[/code]) and [code]max[/code] (default [code]1[/code]). The result is undefined if [code]min[/code] is larger than [code]max[/code].
+	</description>
+	<tutorials>
+	</tutorials>
+</class>

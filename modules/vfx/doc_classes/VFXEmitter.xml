@@ -38,6 +38,21 @@
 				Bursts are fired when the effect's time passes them. The first range checked after [method VFXInstance3D.play] or [method VFXInstance3D.restart], and after a loop wrap, includes time [code]0.0[/code], so a burst at [code]0.0[/code] fires at once. A burst after the end of the emitter's window never fires. A step of time longer than a whole cycle of a looping effect fires each burst once. At most [member capacity] particles are injected per call of [method VFXInstance3D.advance] (once per frame).
 			</description>
 		</method>
+		<method name="add_operator">
+			<return type="int" />
+			<param index="0" name="operator" type="VFXOperator" />
+			<param index="1" name="id" type="int" default="-1" />
+			<description>
+				Adds [param operator] to the emitter and returns its id. Ids start at 1 and are never reused. If [param id] is [code]-1[/code], the next free id is used; otherwise the operator gets [param id] and [member next_operator_id] moves past it if needed. Returns [code]-1[/code] and prints an error if [param operator] is [code]null[/code] or already in this emitter, or if [param id] is below 1 or in use. Emits [signal Resource.changed].
+			</description>
+		</method>
+		<method name="find_operator" qualifiers="const">
+			<return type="int" />
+			<param index="0" name="operator" type="VFXOperator" />
+			<description>
+				Returns the id of [param operator] in this emitter, or [code]-1[/code] if it is not one of its operators.
+			</description>
+		</method>
 		<method name="get_burst_amount" qualifiers="const">
 			<return type="int" />
 			<param index="0" name="index" type="int" />
@@ -58,6 +73,26 @@
 			<param index="0" name="index" type="int" />
 			<description>
 				Returns the time, in seconds after [member start_delay], of the burst at [param index] of the sorted burst list, or [code]0.0[/code] (with an error) if the index is out of range.
+			</description>
+		</method>
+		<method name="get_operator" qualifiers="const">
+			<return type="VFXOperator" />
+			<param index="0" name="id" type="int" />
+			<description>
+				Returns the operator with the given [param id], or [code]null[/code] if there is none.
+			</description>
+		</method>
+		<method name="get_operator_ids" qualifiers="const">
+			<return type="PackedInt32Array" />
+			<description>
+				Returns the ids of the operators, in ascending order.
+			</description>
+		</method>
+		<method name="has_operator" qualifiers="const">
+			<return type="bool" />
+			<param index="0" name="id" type="int" />
+			<description>
+				Returns [code]true[/code] if the emitter has an operator with the given [param id].
 			</description>
 		</method>
 		<method name="move_block">
@@ -82,6 +117,13 @@
 			<param index="0" name="index" type="int" />
 			<description>
 				Removes the burst at [param index] of the sorted burst list. An index out of range is an error.
+			</description>
+		</method>
+		<method name="remove_operator">
+			<return type="void" />
+			<param index="0" name="id" type="int" />
+			<description>
+				Removes the operator with the given [param id]. The links of blocks and other operators that point at it are left as they are. Emits [signal Resource.changed].
 			</description>
 		</method>
 	</methods>
@@ -127,6 +169,12 @@
 		<member name="local_coords" type="bool" setter="set_local_coords" getter="is_local_coords" default="false">
 			If [code]true[/code], the particles are simulated in the local space of the [VFXInstance3D] and move with it. If [code]false[/code], they are simulated in world space and stay where they are when the instance moves.
 		</member>
+		<member name="next_operator_id" type="int" setter="set_next_operator_id" getter="get_next_operator_id" default="1">
+			The id the next operator added to the emitter gets. It is never below the largest id in use plus one.
+		</member>
+		<member name="operators" type="Dictionary" setter="set_operators" getter="get_operators" default="{}">
+			The operators of the emitter by id, in ascending order of id. Edited with the VFX graph, not the Inspector. Setting it replaces all operators and moves [member next_operator_id] past the largest id.
+		</member>
 		<member name="output" type="VFXOutput" setter="set_output" getter="get_output">
 			How the particles are drawn: a [VFXOutputBillboard], [VFXOutputMesh] or [VFXOutputRibbon]. An emitter without an output is invalid ([code]Emitter has no output.[/code]).
 		</member>
@@ -143,6 +191,15 @@
 			The blocks that run for each particle every frame, in order. Each must support the Update stage ([constant VFXBlock.STAGE_UPDATE]); one that does not, or a block that is already in the emitter, is skipped with an error. A [code]null[/code] entry (such as the empty element the Inspector adds) is skipped.
 		</member>
 	</members>
+	<signals>
+		<signal name="operator_constant_changed">
+			<param index="0" name="operator_id" type="int" />
+			<param index="1" name="port" type="StringName" />
+			<description>
+				Emitted when a constant of the operator with the given [param operator_id] is edited. The edit does not emit [signal Resource.changed]: the constant is a shader uniform, so nothing is recompiled.
+			</description>
+		</signal>
+	</signals>
 	<constants>
 		<constant name="SPAWN_RATE" value="0" enum="SpawnMode">
 			The emitter spawns [member rate] particles per second while its window on the timeline is open.

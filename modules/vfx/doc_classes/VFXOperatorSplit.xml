@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="VFXOperatorSplit" inherits="VFXOperatorTyped" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		An operator that splits a vector into its components.
+	</brief_description>
+	<description>
+		Takes the input [code]vector[/code], which must be connected, and outputs its components as the floats [code]x[/code], [code]y[/code], [code]z[/code] and [code]w[/code], as many as the [member VFXOperatorTyped.type] has: a [constant VFXOperator.PORT_VECTOR2] has only [code]x[/code] and [code]y[/code]. A [constant VFXOperator.PORT_COLOR] gives red, green, blue and alpha as [code]x[/code], [code]y[/code], [code]z[/code] and [code]w[/code].
+	</description>
+	<tutorials>
+	</tutorials>
+	<members>
+		<member name="type" type="int" setter="set_type" getter="get_type" overrides="VFXOperatorTyped" enum="VFXOperator.PortType" default="2" />
+	</members>
+</class>

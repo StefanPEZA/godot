@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="VFXOperatorCompose" inherits="VFXOperatorTyped" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		An operator that makes a vector from its components.
+	</brief_description>
+	<description>
+		Outputs [code]vector[/code], made of the float inputs [code]x[/code], [code]y[/code], [code]z[/code] and [code]w[/code] (default [code]0[/code], [code]0[/code], [code]0[/code] and [code]1[/code]), as many as the [member VFXOperatorTyped.type] has components: [code]z[/code] only from [constant VFXOperator.PORT_VECTOR3], [code]w[/code] only from [constant VFXOperator.PORT_VECTOR4]. A [constant VFXOperator.PORT_COLOR] has the alpha [code]w[/code], opaque by default. The constants of the inputs stay when the type changes.
+	</description>
+	<tutorials>
+	</tutorials>
+	<members>
+		<member name="type" type="int" setter="set_type" getter="get_type" overrides="VFXOperatorTyped" enum="VFXOperator.PortType" default="2" />
+	</members>
+</class>

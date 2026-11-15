@@ -55,7 +55,7 @@ class VFXPreview;
 // or the system of a VFXInstance3D, which it holds by ObjectID so a freed node never dangles,
 // whose `system_changed` it follows (every change, not a poll) and which it stops editing as soon
 // as the node leaves the scene tree: deleted, freed, or its scene tab switched away (selecting it
-// again, or switching back, edits it again). Selecting a block, a context node or an output in the graph inspects that
+// again, or switching back, edits it again). Selecting a block, a context node, an operator or an output in the graph inspects that
 // resource (Inspector only, so the edited object, and the dock, stay).
 //
 // Preview: the toolbar plays the edited VFXInstance3D in the scene, or else the dock's own
@@ -71,7 +71,7 @@ class VFXEditor : public EditorDock {
 
 	Ref<VFXSystem> system;
 	ObjectID instance_id;
-	// The emitter, block or output the dock last showed in the Inspector.
+	// The emitter, block, operator or output the dock last showed in the Inspector.
 	ObjectID inspected_part;
 	bool inspected_check_queued = false;
 	// The preview should play (it started by itself, or Play or Restart was pressed, and no Stop
@@ -135,6 +135,7 @@ class VFXEditor : public EditorDock {
 	void _duplicate_emitter_pressed();
 	void _shader_pressed();
 	void _block_selected(const Ref<VFXBlock> &p_block);
+	void _operator_selected(const Ref<VFXOperator> &p_operator);
 	void _emitter_selected(int p_index);
 	void _output_selected(int p_index);
 
@@ -150,7 +151,7 @@ public:
 	VFXInstance3D *get_instance() const;
 	VFXGraph *get_graph() const;
 	VFXParameterPanel *get_parameter_panel() const;
-	// Whether the object is the edited system or one of its emitters, blocks or outputs.
+	// Whether the object is the edited system or one of its emitters, blocks, operators or outputs.
 	bool is_part_of_system(const Object *p_object) const;
 
 	// Preview (the toolbar buttons). Stop clears the particles.
@@ -166,9 +167,11 @@ public:
 	void stop_scene_preview();
 
 	// Binding a block property to a parameter, as the Inspector's "bind" menu does; one undo/redo
-	// action each.
+	// action each. Binding a linked property unlinks it in the same action.
 	void bind_block_property(const Ref<VFXBlock> &p_block, const StringName &p_property, const StringName &p_parameter);
 	void unbind_block_property(const Ref<VFXBlock> &p_block, const StringName &p_property);
+	// The menu's "Unlink": VFXGraph::unlink_block_property() for a block of the edited system.
+	void unlink_block_property(const Ref<VFXBlock> &p_block, const StringName &p_property);
 
 	// Opens the generated shader of the emitter (-1: the selected one), with its errors.
 	void show_generated_shader(int p_emitter = -1);

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="VFXOperatorTyped" inherits="VFXOperator" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		Base class of the operators whose inputs and outputs share one port type.
+	</brief_description>
+	<description>
+		An operator with a [member type] setting: the type of its inputs and outputs, a float or a vector. Changing the type changes the ports, so it is a structural edit that emits [signal Resource.changed]; the constants of the inputs keep all four of their components and so survive a change of type and back. An operator may accept only some types: [VFXOperatorCompose] and [VFXOperatorSplit] need a vector, [constant VFXOperator.PORT_VECTOR2] to [constant VFXOperator.PORT_COLOR], and refuse a float with an error. Other operators accept every [enum VFXOperator.PortType].
+	</description>
+	<tutorials>
+	</tutorials>
+	<members>
+		<member name="type" type="int" setter="set_type" getter="get_type" enum="VFXOperator.PortType" default="0">
+			The type of the inputs and outputs. A type the operator does not accept is refused with an error.
+		</member>
+	</members>
+</class>
