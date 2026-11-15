@@ -280,8 +280,12 @@ public:
 	void popup_add_menu_from_output(const StringName &p_node, int p_port, const Vector2 &p_local_position);
 	void popup_add_menu_to_input(const StringName &p_node, int p_port, const Vector2 &p_local_position);
 	PopupMenu *get_add_menu();
-	// The operator nodes moved since the last call.
-	void take_moved_nodes(LocalVector<PositionChange> &r_changes);
+	// The operator nodes moved since the last call. `r_dragged` gets every operator whose node was
+	// dragged, even one dropped where it started (it has no change, and must not follow its column).
+	void take_moved_nodes(LocalVector<PositionChange> &r_changes, HashSet<ObjectID> &r_dragged);
+	// The output that feeds an input of the given type: the first of that exact type, else the
+	// first that converts to it, else nullptr.
+	static const VFXOperator::Port *find_feeding_output(const LocalVector<VFXOperator::Port> &p_outputs, VFXOperator::PortType p_input_type);
 	// A column moved by `p_delta` (unscaled units): the placed operators of its emitter move
 	// by the same delta, except the ones in `p_already_moved` (dragged by themselves in the same
 	// drag). Nothing is saved here.

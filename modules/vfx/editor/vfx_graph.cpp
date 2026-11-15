@@ -890,7 +890,8 @@ void VFXGraph::_commit_positions() {
 	}
 	// And the operator nodes dragged (alone, or selected with a node of a column): one action.
 	LocalVector<VFXGraphOperators::PositionChange> operator_moves;
-	graph_operators->take_moved_nodes(operator_moves);
+	HashSet<ObjectID> dragged_operators;
+	graph_operators->take_moved_nodes(operator_moves, dragged_operators);
 	if (moved.is_empty() && operator_moves.is_empty()) {
 		return;
 	}
@@ -904,15 +905,9 @@ void VFXGraph::_commit_positions() {
 		action = TTR("Move VFX Nodes");
 	}
 	// The placed operators of a moved column go with it, except the ones dragged by themselves
-	// (they move once, by their own drag).
-	if (!moved.is_empty()) {
-		HashSet<ObjectID> dragged;
-		for (const VFXGraphOperators::PositionChange &move : operator_moves) {
-			dragged.insert(move.op->get_instance_id());
-		}
-		for (const Move &move : moved) {
-			VFXGraphOperators::get_column_follow_moves(move.emitter, move.delta, dragged, operator_moves);
-		}
+	// (they move once, by their own drag, or stay where they were dropped).
+	for (const Move &move : moved) {
+		VFXGraphOperators::get_column_follow_moves(move.emitter, move.delta, dragged_operators, operator_moves);
 	}
 	EditorUndoRedoManager *undo_redo = vfx_begin_action(action, system.ptr());
 	for (const Move &move : moved) {

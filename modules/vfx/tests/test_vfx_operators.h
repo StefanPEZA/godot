@@ -3635,6 +3635,40 @@ TEST_CASE("[VFX] Operators: a moved column takes its placed operators along") {
 	CHECK(moves.is_empty());
 }
 
+TEST_CASE("[VFX] Operators: an operator added from an input feeds it by an output of its own type first") {
+	Ref<VFXOperatorCollision> collision;
+	collision.instantiate();
+	LocalVector<VFXOperator::Port> outputs;
+	collision->get_output_ports(outputs);
+	VFX_REQUIRE(outputs.size() == 3);
+
+	// A Vector3 input: `normal` (exact), not `collided` (a Float, which converts too).
+	const VFXOperator::Port *feeding = VFXGraphOperators::find_feeding_output(outputs, VFXOperator::PORT_VECTOR3);
+	VFX_REQUIRE(feeding != nullptr);
+	CHECK(feeding->name == StringName("normal"));
+
+	// A Float input: the first Float output.
+	feeding = VFXGraphOperators::find_feeding_output(outputs, VFXOperator::PORT_FLOAT);
+	VFX_REQUIRE(feeding != nullptr);
+	CHECK(feeding->name == StringName("collided"));
+
+	// No exact output: the first that converts (a Float to any type).
+	feeding = VFXGraphOperators::find_feeding_output(outputs, VFXOperator::PORT_COLOR);
+	VFX_REQUIRE(feeding != nullptr);
+	CHECK(feeding->name == StringName("collided"));
+
+	// Nothing converts a Vector3 to a Float.
+	Ref<VFXOperatorCompose> compose;
+	compose.instantiate();
+	compose->set_type(VFXOperator::PORT_VECTOR3);
+	LocalVector<VFXOperator::Port> vector_outputs;
+	compose->get_output_ports(vector_outputs);
+	VFX_REQUIRE(vector_outputs.size() == 1);
+	CHECK(vector_outputs[0].type == VFXOperator::PORT_VECTOR3);
+	CHECK(VFXGraphOperators::find_feeding_output(vector_outputs, VFXOperator::PORT_FLOAT) == nullptr);
+	CHECK(VFXGraphOperators::find_feeding_output(LocalVector<VFXOperator::Port>(), VFXOperator::PORT_FLOAT) == nullptr);
+}
+
 TEST_CASE("[VFX] Operators: undoing a rename puts back what already named the new name") {
 	// `power` was removed: a Parameter operator, a Sample Curve operator and a binding still name
 	// it. Renaming `speed` to `power` makes them read it again; the undo's reverse rename would

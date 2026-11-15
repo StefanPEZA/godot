@@ -1115,7 +1115,7 @@ void VFXGraphOperators::_node_moved(int p_column, int p_operator) {
 	}
 }
 
-void VFXGraphOperators::take_moved_nodes(LocalVector<PositionChange> &r_changes) {
+void VFXGraphOperators::take_moved_nodes(LocalVector<PositionChange> &r_changes, HashSet<ObjectID> &r_dragged) {
 	for (OperatorNode &entry : nodes) {
 		if (!entry.dragged) {
 			continue;
@@ -1126,6 +1126,7 @@ void VFXGraphOperators::take_moved_nodes(LocalVector<PositionChange> &r_changes)
 		if (op.is_null()) {
 			continue;
 		}
+		r_dragged.insert(op->get_instance_id());
 		const Vector2 position = entry.node->get_position_offset() / EDSCALE;
 		const Variant old_position = get_position_meta(op);
 		if (old_position.get_type() == Variant::VECTOR2 && Vector2(old_position) == position) {
@@ -1139,6 +1140,19 @@ void VFXGraphOperators::take_moved_nodes(LocalVector<PositionChange> &r_changes)
 		change.old_position = old_position;
 		r_changes.push_back(change);
 	}
+}
+
+const VFXOperator::Port *VFXGraphOperators::find_feeding_output(const LocalVector<VFXOperator::Port> &p_outputs, VFXOperator::PortType p_input_type) {
+	const VFXOperator::Port *converting = nullptr;
+	for (const VFXOperator::Port &output : p_outputs) {
+		if (output.type == p_input_type) {
+			return &output;
+		}
+		if (!converting && VFXOperator::can_convert(output.type, p_input_type)) {
+			converting = &output;
+		}
+	}
+	return converting;
 }
 
 void VFXGraphOperators::get_column_follow_moves(const Ref<VFXEmitter> &p_emitter, const Vector2 &p_delta, const HashSet<ObjectID> &p_already_moved, LocalVector<PositionChange> &r_moves) {
@@ -1413,16 +1427,7 @@ void VFXGraphOperators::_operator_chosen(const StringName &p_class, int p_operat
 			// Its first output of the input's own type, else its first output that can feed it.
 			LocalVector<VFXOperator::Port> outputs;
 			op->get_output_ports(outputs);
-			const VFXOperator::Port *feeding = nullptr;
-			for (const VFXOperator::Port &output : outputs) {
-				if (output.type == type) {
-					feeding = &output;
-					break;
-				}
-				if (!feeding && VFXOperator::can_convert(output.type, type)) {
-					feeding = &output;
-				}
-			}
+			const VFXOperator::Port *feeding = find_feeding_output(outputs, type);
 			if (feeding) {
 				_add_operator(column, op, &request.input, feeding->name);
 				return;
