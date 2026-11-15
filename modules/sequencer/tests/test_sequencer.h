@@ -36,12 +36,19 @@
 #include "../sequence_player.h"
 #include "../sequence_track.h"
 
+#include "core/config/engine.h"
 #include "core/object/callable_mp.h"
+#include "scene/2d/camera_2d.h"
 #include "scene/2d/node_2d.h"
 #include "scene/animation/animation_player.h"
+#include "scene/audio/audio_stream_player.h"
 #include "scene/main/window.h"
 #include "scene/resources/animation.h"
 #include "scene/resources/animation_library.h"
+#include "scene/resources/audio/audio_stream_wav.h"
+#include "servers/audio/audio_driver.h"
+#include "servers/audio/audio_driver_dummy.h"
+#include "servers/audio/audio_server.h"
 #include "tests/signal_watcher.h"
 #include "tests/test_macros.h"
 
@@ -1037,6 +1044,8 @@ TEST_CASE("[SceneTree][Sequencer] Clips land exactly on their last frame") {
 	AnimationPlayer *ap = _make_source("ap", library);
 	root->add_child(ap);
 
+	target->set_visible(false);
+
 	SUBCASE("Clip ending at the sequence length, on the final frame") {
 		Ref<Sequence> sequence = _make_sequence(2.0);
 		sequence->add_track(_make_animation_track(NodePath("ap"), "a", 1.0, 1.0));
@@ -1046,8 +1055,7 @@ TEST_CASE("[SceneTree][Sequencer] Clips land exactly on their last frame") {
 
 		player->play(0.0);
 		player->advance(1.5);
-		// Only a key crossed from here on writes the discrete track (once its cache is set up).
-		target->set_visible(true);
+		CHECK(target->is_visible()); // The key at the clip's first frame applied on entry.
 		player->advance(10.0);
 		CHECK_FALSE(player->is_playing());
 		CHECK(target->get_position().x == doctest::Approx(100.0).epsilon(1e-9));
@@ -1065,7 +1073,7 @@ TEST_CASE("[SceneTree][Sequencer] Clips land exactly on their last frame") {
 		player->play(1.5);
 		player->advance(0.4);
 		CHECK(target->get_position().x == doctest::Approx(90.0));
-		target->set_visible(true);
+		CHECK(target->is_visible());
 		player->advance(0.4); // 1.9 -> 2.3: the clip ended in between.
 		CHECK(target->get_position().x == doctest::Approx(100.0).epsilon(1e-9));
 		CHECK_FALSE(target->is_visible());
@@ -1372,6 +1380,530 @@ TEST_CASE("[SceneTree][Sequencer] Handlers may change the transport") {
 	SIGNAL_UNWATCH(player, "finished");
 	memdelete(player);
 	memdelete(log);
+}
+
+TEST_CASE("[SceneTree][Sequencer] A key at a clip's first frame applies when the clip is entered") {
+	Window *root = SceneTree::get_singleton()->get_root();
+
+	Node2D *target = memnew(Node2D);
+	target->set_name("target");
+	root->add_child(target);
+	Ref<AnimationLibrary> library;
+	library.instantiate();
+	library->add_animation("v", _make_visible_animation()); // true at 0, false at 1.
+	AnimationPlayer *ap = _make_source("ap", library);
+	root->add_child(ap);
+	target->set_visible(false);
+
+	SUBCASE("Entered during a step") {
+		Ref<Sequence> sequence = _make_sequence(3.0);
+		sequence->add_track(_make_animation_track(NodePath("ap"), "v", 0.5, 1.0));
+		SequencePlayer *player = _make_player(sequence);
+		root->add_child(player);
+
+		player->play(0.0);
+		CHECK_FALSE(target->is_visible());
+		player->advance(0.6); // Enters the clip at 0.5.
+		CHECK(target->is_visible());
+		memdelete(player);
+	}
+
+	SUBCASE("Entered at 0 by play(0), on a loop wrap and on a restart") {
+		Ref<Sequence> sequence = _make_sequence(2.0);
+		sequence->add_track(_make_animation_track(NodePath("ap"), "v", 0.0, 1.0));
+		SequencePlayer *player = _make_player(sequence);
+		root->add_child(player);
+
+		player->play(0.0);
+		CHECK(target->is_visible());
+		player->advance(1.5); // Leaves the clip: its key at the end applies.
+		CHECK_FALSE(target->is_visible());
+
+		player->set_loop(true);
+		player->advance(1.0); // Wraps to 0.5: the clip is entered again.
+		CHECK(target->is_visible());
+
+		player->set_loop(false);
+		player->advance(1.4); // 1.9: left again.
+		CHECK_FALSE(target->is_visible());
+		player->advance(1.0); // Finishes.
+		player->play(); // Restarts from the end.
+		CHECK(target->is_visible());
+		memdelete(player);
+	}
+
+	memdelete(ap);
+	memdelete(target);
+}
+
+TEST_CASE("[SceneTree][Sequencer] A child clip ending with its trimming sub-sequence clip lands on the end") {
+	Window *root = SceneTree::get_singleton()->get_root();
+
+	Node2D *target = memnew(Node2D);
+	target->set_name("target");
+	root->add_child(target);
+	AnimationPlayer *ap = _make_source("ap", _make_x_library());
+	root->add_child(ap);
+
+	// The child is longer than the clip that plays it: the clip trims it at child time 1.0,
+	// exactly where the child's animation clip ends.
+	Ref<Sequence> child = _make_sequence(4.0);
+	child->add_track(_make_animation_track(NodePath("ap"), "a", 0.0, 1.0));
+	Ref<SequenceSubSequenceTrack> sub_track;
+	sub_track.instantiate();
+	Ref<SequenceSubSequenceClip> sub_clip;
+	sub_clip.instantiate();
+	sub_clip->set_sequence(child);
+	sub_clip->set_start(1.0);
+	sub_clip->set_duration(1.0);
+	sub_track->add_clip(sub_clip);
+	Ref<Sequence> parent = _make_sequence(2.0);
+	parent->add_track(sub_track);
+
+	SequencePlayer *player = _make_player(parent);
+	root->add_child(player);
+
+	target->set_position(Vector2(-1.0, 0.0));
+	player->seek(2.0);
+	CHECK(target->get_position().x == doctest::Approx(100.0).epsilon(1e-9));
+
+	memdelete(player);
+	memdelete(ap);
+	memdelete(target);
+}
+
+// The test runner creates an audio server only for "[Audio]" tests that are not "[SceneTree]"
+// tests; audio players need one. Uses the dummy driver; the runner frees the server after the
+// test. With `p_manual_mix`, the driver has no mixing thread: playback positions move only
+// when the test mixes, and the test must call _finish_manual_audio() at its end.
+static void _start_audio_server(bool p_manual_mix) {
+	REQUIRE(AudioServer::get_singleton() == nullptr);
+	AudioDriverDummy::get_dummy_singleton()->set_use_threads(!p_manual_mix);
+	AudioDriverManager::initialize(AudioDriverManager::get_driver_count() - 1); // The dummy driver.
+	AudioServer *server = memnew(AudioServer);
+	server->init();
+}
+
+// Mixes once so the stopped playbacks leave the server's list, frees them (the runner never
+// runs a frame, which would), and gives the driver its mixing thread back for later tests.
+static void _finish_manual_audio() {
+	AudioDriverDummy *driver = AudioDriverDummy::get_dummy_singleton();
+	Vector<int32_t> buffer;
+	buffer.resize(256 * driver->get_channels());
+	driver->mix_audio(256, buffer.ptrw());
+	AudioServer::get_singleton()->update();
+	driver->set_use_threads(true);
+}
+
+static Camera2D *_make_camera_2d(const String &p_name) {
+	Camera2D *camera = memnew(Camera2D);
+	camera->set_name(p_name);
+	SceneTree::get_singleton()->get_root()->add_child(camera);
+	return camera;
+}
+
+static Ref<SequenceCameraCutClip> _make_cut_clip(const NodePath &p_camera, double p_start, double p_duration) {
+	Ref<SequenceCameraCutClip> clip;
+	clip.instantiate();
+	clip->set_camera(p_camera);
+	clip->set_start(p_start);
+	clip->set_duration(p_duration);
+	return clip;
+}
+
+// The SignalWatcher form of one emission with one argument.
+static Array _emission(const Variant &p_arg) {
+	Array args;
+	args.push_back(p_arg);
+	Array emissions;
+	emissions.push_back(args);
+	return emissions;
+}
+
+TEST_CASE("[SceneTree][Sequencer] Camera cuts") {
+	Camera2D *cam_a = _make_camera_2d("cam_a");
+	Camera2D *cam_b = _make_camera_2d("cam_b");
+	Camera2D *cam_prev = _make_camera_2d("cam_prev");
+	cam_prev->make_current();
+
+	Ref<SequenceCameraCutTrack> cuts;
+	cuts.instantiate();
+	cuts->add_clip(_make_cut_clip(NodePath("cam_a"), 0.0, 1.0));
+	cuts->add_clip(_make_cut_clip(NodePath("cam_b"), 1.0, 1.0));
+	Ref<Sequence> sequence = _make_sequence(3.0);
+	sequence->add_track(cuts);
+	SequencePlayer *player = _make_player(sequence);
+	SceneTree::get_singleton()->get_root()->add_child(player);
+	SIGNAL_WATCH(player, "cut_changed");
+
+	player->play(0.0);
+	player->advance(0.1);
+	CHECK(cam_a->is_current());
+	SIGNAL_CHECK("cut_changed", _emission(cam_a));
+	player->advance(1.0);
+	CHECK(cam_b->is_current());
+	SIGNAL_CHECK("cut_changed", _emission(cam_b));
+	player->advance(1.0); // 2.1: a gap keeps the last camera.
+	CHECK(cam_b->is_current());
+	SIGNAL_CHECK_FALSE("cut_changed");
+
+	player->stop();
+	CHECK(cam_prev->is_current());
+
+	// stop() forgets the last cut: playing again cuts to the same camera afresh.
+	player->play();
+	CHECK(cam_a->is_current());
+	SIGNAL_CHECK("cut_changed", _emission(cam_a));
+
+	// Seeks cut too (the editor scrubs with seek()); the end of playback restores.
+	player->pause();
+	player->seek(1.5);
+	CHECK(cam_b->is_current());
+	SIGNAL_CHECK("cut_changed", _emission(cam_b));
+	player->play();
+	player->advance(5.0);
+	CHECK_FALSE(player->is_playing());
+	CHECK(cam_prev->is_current());
+
+	SIGNAL_UNWATCH(player, "cut_changed");
+	memdelete(player);
+	memdelete(cam_a);
+	memdelete(cam_b);
+	memdelete(cam_prev);
+}
+
+TEST_CASE("[SceneTree][Sequencer] A parent's cut wins over a sub-sequence's") {
+	Camera2D *cam_a = _make_camera_2d("cam_a");
+	Camera2D *cam_b = _make_camera_2d("cam_b");
+
+	Ref<SequenceCameraCutTrack> child_cuts;
+	child_cuts.instantiate();
+	child_cuts->add_clip(_make_cut_clip(NodePath("cam_b"), 0.0, 3.0));
+	Ref<Sequence> child = _make_sequence(3.0);
+	child->add_track(child_cuts);
+
+	Ref<SequenceSubSequenceTrack> sub_track;
+	sub_track.instantiate();
+	Ref<SequenceSubSequenceClip> sub_clip;
+	sub_clip.instantiate();
+	sub_clip->set_sequence(child);
+	sub_clip->set_duration(3.0);
+	sub_track->add_clip(sub_clip);
+	Ref<SequenceCameraCutTrack> cuts;
+	cuts.instantiate();
+	cuts->add_clip(_make_cut_clip(NodePath("cam_a"), 0.0, 1.0));
+
+	// The sub-sequence track comes first: precedence is by depth, not track order.
+	Ref<Sequence> parent = _make_sequence(3.0);
+	parent->add_track(sub_track);
+	parent->add_track(cuts);
+	SequencePlayer *player = _make_player(parent);
+	SceneTree::get_singleton()->get_root()->add_child(player);
+
+	player->seek(0.5);
+	CHECK(cam_a->is_current());
+	player->seek(1.5); // No parent cut is active: the child's is used.
+	CHECK(cam_b->is_current());
+	player->seek(0.5);
+	CHECK(cam_a->is_current());
+
+	memdelete(player);
+	memdelete(cam_a);
+	memdelete(cam_b);
+}
+
+TEST_CASE("[SceneTree][Sequencer] Source mixer is suspended and restored") {
+	Window *root = SceneTree::get_singleton()->get_root();
+
+	Node2D *target = memnew(Node2D);
+	target->set_name("target");
+	root->add_child(target);
+	AnimationPlayer *ap = _make_source("ap", _make_x_library());
+	root->add_child(ap);
+	AnimationPlayer *ap2 = _make_source("ap2", _make_x_library());
+	root->add_child(ap2);
+	REQUIRE(ap->is_active());
+
+	Ref<Sequence> sequence = _make_sequence(4.0);
+	sequence->add_track(_make_animation_track(NodePath("ap"), "a", 1.0, 1.0));
+	SequencePlayer *player = _make_player(sequence);
+	root->add_child(player);
+
+	player->play();
+	CHECK_FALSE(ap->is_active());
+	player->stop();
+	CHECK(ap->is_active());
+
+	player->play();
+	root->remove_child(player);
+	CHECK(ap->is_active());
+	root->add_child(player); // Still playing: the next evaluation suspends it again.
+	player->advance(0.1);
+	CHECK_FALSE(ap->is_active());
+
+	// A source bound during playback is suspended too; the end of playback restores both.
+	sequence->add_track(_make_animation_track(NodePath("ap2"), "a", 1.0, 1.0));
+	player->advance(0.1);
+	CHECK_FALSE(ap2->is_active());
+	player->advance(10.0);
+	CHECK_FALSE(player->is_playing());
+	CHECK(ap->is_active());
+	CHECK(ap2->is_active());
+
+	// The previous value is restored, not forced to true.
+	ap->set_active(false);
+	player->play();
+	player->stop();
+	CHECK_FALSE(ap->is_active());
+
+	memdelete(player);
+	memdelete(ap2);
+	memdelete(ap);
+	memdelete(target);
+}
+
+TEST_CASE("[SceneTree][Sequencer] Missing or freed targets are skipped") {
+	Window *root = SceneTree::get_singleton()->get_root();
+
+	Node2D *target = memnew(Node2D);
+	target->set_name("target");
+	root->add_child(target);
+	AnimationPlayer *ap = _make_source("ap", _make_x_library());
+	root->add_child(ap);
+
+	SUBCASE("Unresolved mixer path") {
+		Ref<Sequence> sequence = _make_sequence(4.0);
+		sequence->add_track(_make_animation_track(NodePath("does_not_exist"), "a", 1.0, 1.0));
+		SequencePlayer *player = _make_player(sequence);
+		root->add_child(player);
+
+		ERR_PRINT_OFF;
+		player->seek(1.5);
+		ERR_PRINT_ON;
+		CHECK(player->get_configuration_warnings().size() == 1);
+		memdelete(player);
+	}
+
+	SUBCASE("Wrong types, missing animation, overlapping clips") {
+		Ref<Sequence> sequence = _make_sequence(4.0);
+		sequence->add_track(_make_animation_track(NodePath("ap"), "a", 0.0, 1.0)); // Valid.
+		sequence->add_track(_make_animation_track(NodePath("ap"), "missing", 0.0, 1.0));
+		sequence->add_track(_make_animation_track(NodePath("target"), "a", 0.0, 1.0)); // Not a mixer.
+		Ref<SequenceCameraCutTrack> cuts;
+		cuts.instantiate();
+		cuts->add_clip(_make_cut_clip(NodePath("target"), 0.0, 1.0)); // Not a camera.
+		sequence->add_track(cuts);
+		Ref<SequenceAudioTrack> audio;
+		audio.instantiate();
+		audio->set_player(NodePath("target")); // Not an audio player.
+		sequence->add_track(audio);
+		// Three clips overlapping at 0.5 (only the setter for saved data accepts that).
+		Ref<SequenceAnimationTrack> crowded = _make_animation_track(NodePath("ap"), "a", 0.0, 1.0);
+		TypedArray<SequenceClip> clips = crowded->get_clips();
+		for (int i = 0; i < 2; i++) {
+			Ref<SequenceAnimationClip> clip;
+			clip.instantiate();
+			clip->set_animation("a");
+			clip->set_start(0.25 * (i + 1));
+			clips.push_back(clip);
+		}
+		crowded->set_clips(clips);
+		sequence->add_track(crowded);
+
+		SequencePlayer *player = _make_player(sequence);
+		root->add_child(player);
+		CHECK(player->get_configuration_warnings().size() == 5);
+		ERR_PRINT_OFF;
+		player->seek(0.5); // Skips what does not resolve.
+		ERR_PRINT_ON;
+		CHECK(player->get_configuration_warnings().size() == 5);
+		memdelete(player);
+	}
+
+	SUBCASE("Freed while playing") {
+		_start_audio_server(false);
+		Camera2D *camera = _make_camera_2d("camera");
+		AudioStreamPlayer *audio_player = memnew(AudioStreamPlayer);
+		audio_player->set_name("audio");
+		root->add_child(audio_player);
+
+		Ref<Sequence> sequence = _make_sequence(4.0);
+		sequence->add_track(_make_animation_track(NodePath("ap"), "a", 0.0, 2.0));
+		Ref<SequenceCameraCutTrack> cuts;
+		cuts.instantiate();
+		cuts->add_clip(_make_cut_clip(NodePath("camera"), 0.0, 2.0));
+		sequence->add_track(cuts);
+		Ref<SequenceAudioTrack> audio;
+		audio.instantiate();
+		audio->set_player(NodePath("audio"));
+		Ref<SequenceAudioClip> audio_clip;
+		audio_clip.instantiate();
+		audio_clip->set_duration(2.0);
+		audio->add_clip(audio_clip); // No stream: skipped.
+		sequence->add_track(audio);
+		SequencePlayer *player = _make_player(sequence);
+		root->add_child(player);
+
+		ERR_PRINT_OFF;
+		player->play();
+		memdelete(target);
+		player->advance(0.1);
+		memdelete(ap);
+		player->advance(0.1);
+		memdelete(camera);
+		player->advance(0.1);
+		memdelete(audio_player);
+		player->advance(0.1);
+		player->stop();
+		ERR_PRINT_ON;
+		CHECK(player->get_current_time() == 0.0);
+		memdelete(player);
+		target = nullptr;
+		ap = nullptr;
+	}
+
+	SUBCASE("Clip removed while playing") {
+		Ref<SequenceAnimationTrack> track = _make_animation_track(NodePath("ap"), "a", 0.0, 2.0);
+		Ref<Sequence> sequence = _make_sequence(4.0);
+		sequence->add_track(track);
+		SequencePlayer *player = _make_player(sequence);
+		root->add_child(player);
+
+		player->play();
+		player->advance(0.5);
+		track->remove_clip(0);
+		player->advance(0.1);
+		CHECK(player->get_current_time() == doctest::Approx(0.6));
+		memdelete(player);
+	}
+
+	if (ap) {
+		memdelete(ap);
+	}
+	if (target) {
+		memdelete(target);
+	}
+}
+
+// `p_seconds` of 16-bit mono silence.
+static Ref<AudioStreamWAV> _make_silence(double p_seconds) {
+	Ref<AudioStreamWAV> stream;
+	stream.instantiate();
+	stream->set_format(AudioStreamWAV::FORMAT_16_BITS);
+	stream->set_mix_rate(44100);
+	stream->set_stereo(false);
+	Vector<uint8_t> data;
+	data.resize(int(p_seconds * 44100) * 2);
+	data.fill(0);
+	stream->set_data(data);
+	return stream;
+}
+
+TEST_CASE("[SceneTree][Sequencer] Audio clips start, follow and stop") {
+	_start_audio_server(true); // Nothing mixes: a stream's position moves only when re-seeked.
+	Window *root = SceneTree::get_singleton()->get_root();
+
+	Ref<AudioStreamWAV> original = _make_silence(0.5);
+	Ref<AudioStreamWAV> stream = _make_silence(2.0);
+	AudioStreamPlayer *audio_player = memnew(AudioStreamPlayer);
+	audio_player->set_name("audio");
+	audio_player->set_stream(original);
+	audio_player->set_volume_db(-3.0);
+	root->add_child(audio_player);
+
+	Ref<SequenceAudioTrack> track;
+	track.instantiate();
+	track->set_player(NodePath("audio"));
+	Ref<SequenceAudioClip> clip;
+	clip.instantiate();
+	clip->set_stream(stream);
+	clip->set_start(1.0);
+	clip->set_duration(1.0);
+	clip->set_offset(0.25);
+	clip->set_volume_db(-6.0);
+	track->add_clip(clip);
+	Ref<Sequence> sequence = _make_sequence(3.0);
+	sequence->add_track(track);
+	SequencePlayer *player = _make_player(sequence);
+	root->add_child(player);
+
+	// The WAV playback reports its position a few ms ahead (its resampler reads ahead on start).
+	const double tolerance = 0.005;
+
+	player->play(0.0);
+	player->advance(0.5);
+	CHECK_FALSE(audio_player->is_playing());
+	CHECK(audio_player->get_stream() == original);
+
+	player->advance(0.75); // 1.25: the clip started at its local time 0.5.
+	CHECK(audio_player->is_playing());
+	CHECK(audio_player->get_stream() == stream);
+	CHECK(audio_player->get_volume_db() == doctest::Approx(-6.0));
+	CHECK(Math::abs(audio_player->get_playback_position() - 0.5) < tolerance);
+
+	// Continuous playback leaves the stream alone until it drifts more than 50 ms.
+	player->advance(0.04); // 40 ms behind.
+	CHECK(Math::abs(audio_player->get_playback_position() - 0.5) < tolerance);
+	player->advance(0.02); // 60 ms behind: re-seeked.
+	CHECK(Math::abs(audio_player->get_playback_position() - 0.56) < tolerance);
+
+	player->pause();
+	CHECK(audio_player->get_stream_paused());
+	player->play();
+	CHECK_FALSE(audio_player->get_stream_paused());
+	CHECK(audio_player->is_playing());
+
+	player->advance(1.0); // 2.31: the clip ended.
+	CHECK_FALSE(audio_player->is_playing());
+
+	player->seek(1.5); // A seek while playing starts it at the new time.
+	CHECK(audio_player->is_playing());
+	CHECK(Math::abs(audio_player->get_playback_position() - 0.75) < tolerance);
+	player->seek(1.52); // A seek re-seeks even a small step.
+	CHECK(Math::abs(audio_player->get_playback_position() - 0.77) < tolerance);
+
+	// stop() stops the stream and puts the player's own stream and volume back.
+	player->stop();
+	CHECK_FALSE(audio_player->is_playing());
+	CHECK(audio_player->get_stream() == original);
+	CHECK(audio_player->get_volume_db() == doctest::Approx(-3.0));
+
+	// Not playing: a seek does not start audio.
+	player->seek(1.5);
+	CHECK_FALSE(audio_player->is_playing());
+
+	// Resuming starts the clip; the end of playback stops it.
+	player->play();
+	player->advance(0.1);
+	CHECK(audio_player->is_playing());
+	CHECK(Math::abs(audio_player->get_playback_position() - 0.85) < tolerance);
+	player->advance(5.0);
+	CHECK_FALSE(player->is_playing());
+	CHECK_FALSE(audio_player->is_playing());
+	CHECK(audio_player->get_stream() == original);
+
+#ifdef TOOLS_ENABLED
+	// In the editor, audio starts only during playback and never on a seek (scrubbing is
+	// silent; a seek stops it, and the next playback step starts it again).
+	Engine::get_singleton()->set_editor_hint(true);
+	player->play(0.0);
+	player->seek(1.5);
+	CHECK_FALSE(audio_player->is_playing());
+	player->advance(0.1);
+	CHECK(audio_player->is_playing());
+	CHECK(Math::abs(audio_player->get_playback_position() - 0.85) < tolerance);
+	player->seek(1.7);
+	CHECK_FALSE(audio_player->is_playing());
+	player->advance(0.1);
+	CHECK(Math::abs(audio_player->get_playback_position() - 1.05) < tolerance);
+	player->stop();
+	CHECK_FALSE(audio_player->is_playing());
+	Engine::get_singleton()->set_editor_hint(false);
+#endif // TOOLS_ENABLED
+
+	memdelete(player);
+	memdelete(audio_player);
+	_finish_manual_audio();
 }
 
 } // namespace TestSequencer

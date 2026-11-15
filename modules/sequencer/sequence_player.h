@@ -36,6 +36,7 @@
 #include "core/templates/hash_set.h"
 #include "core/templates/local_vector.h"
 #include "scene/main/node.h"
+#include "scene/resources/audio/audio_stream.h"
 
 class AnimationMixer;
 class SequenceMixer;
@@ -44,7 +45,13 @@ class SequenceMixer;
 // scene. `advance()` is the only place time moves.
 //
 // In the editor the player never processes by itself and never autoplays; the editor dock
-// calls `advance()` and `seek()` instead. Events and `finished` are not emitted in the editor.
+// calls `advance()` and `seek()` instead. Events and `finished` are not emitted in the editor,
+// and audio starts only during playback (never on a seek).
+//
+// Besides animated properties, playback changes three kinds of scene state, all undone by
+// restore_scene_state() (called by `stop()`, at the end of playback and on leaving the tree):
+// the current camera (camera cuts), the audio players (audio clips) and the `active` flag of
+// the source AnimationMixers (suspended while playing so they do not fight the sequence).
 //
 // All playback state lives here, never in the resources, so several players can play one
 // Sequence at once.
@@ -62,24 +69,67 @@ private:
 	// Sub-sequences are evaluated down to this depth (the player's sequence is depth 0), which
 	// also bounds a cycle created by editing a nested sequence after it was assigned.
 	static constexpr int MAX_SUB_SEQUENCE_DEPTH = 8;
+	// During continuous playback a stream is re-seeked only when it drifts further than this
+	// (seconds) from the sequence, so it is not interrupted every frame.
+	static constexpr double MAX_AUDIO_DRIFT = 0.05;
 
 	// What one track is bound to in the scene. Built by _rebind(), keyed in `bindings` by the
 	// track's ObjectID, so tracks inside sub-sequences get their own entries (a sequence used
 	// by several clips shares them: every level resolves paths against the same root node).
-	// Every track of every reachable sequence has an entry, even when nothing resolved.
+	// Every track of every reachable sequence has an entry, even when nothing resolved. A target
+	// that does not resolve or has the wrong type is left unset and its clips are skipped (see
+	// _collect_warnings()).
 	struct TrackBinding {
-		// The resolved node. Animation tracks: the source AnimationMixer. Never dereferenced
+		// The resolved node. Animation tracks: the source AnimationMixer. Audio tracks: the
+		// AudioStreamPlayer, AudioStreamPlayer2D or AudioStreamPlayer3D. Never dereferenced
 		// without ObjectDB::get_instance(); a failed lookup marks the bindings dirty.
 		ObjectID target;
 		// Animation tracks: the internal mixer for `target`, a child of this player. Valid for a
 		// whole evaluation: _evaluate() verifies every mixer (rebinding if one is gone) before
 		// the walk, and only _rebind() frees mixers.
 		SequenceMixer *mixer = nullptr;
-		// Per-track playback state. Animation tracks: the later clip active on the previous
-		// evaluation, or -1 (see _evaluate_animation_track()). Free for Task 6's audio/cut tracks.
+		// Camera cut tracks: the Camera2D or Camera3D of each clip, by clip index. Every clip edit
+		// rebinds, so the indices match the track during an evaluation's walk.
+		LocalVector<ObjectID> clip_targets;
+		// Animation tracks: the later clip active on the previous evaluation, or -1 (see
+		// _evaluate_animation_track()). Reset by stop() and by every rebind.
 		int last_clip = -1;
-		bool warned = false; // Free for "warn once per bind" (Task 6).
 	};
+
+	// An active audio clip found by the walk, acted on once the mixers are applied and the cut
+	// is made.
+	struct PendingAudio {
+		ObjectID player; // The track's target.
+		ObjectID clip; // A SequenceAudioClip.
+		double local_time = 0.0;
+	};
+
+	// An audio player this player has started a stream on since the last restore.
+	struct AudioVoice {
+		ObjectID player;
+		// The SequenceAudioClip whose stream this player started and has not stopped, or unset.
+		ObjectID clip;
+		// What restore_scene_state() puts back, if the player still holds `assigned_stream`.
+		Ref<AudioStream> original_stream;
+		Ref<AudioStream> assigned_stream;
+		float original_volume_db = 0.0f;
+		bool seen = false; // Driven by a track during the current evaluation.
+	};
+
+	// A source AnimationMixer suspended (`active` set to false) while playing.
+	struct SuspendedSource {
+		ObjectID source;
+		bool was_active = true;
+	};
+
+#ifndef _3D_DISABLED
+	// A Camera3D this player made current, and whether it was current before. Camera3D keeps a
+	// `current` flag of its own (saved with the scene), which restore_scene_state() puts back.
+	struct CameraFlag {
+		ObjectID camera;
+		bool was_current = false;
+	};
+#endif // _3D_DISABLED
 
 	// Maps a sequence's local time to the player's (top-level) time: `base + scale * local`.
 	// Valid only for top-level times in `[window_begin, window_end)`, the intersection of the
@@ -126,10 +176,10 @@ private:
 	// handler took over and the caller must return without touching the transport.
 	uint64_t generation = 0;
 
-	// Bindings (see TrackBinding). Rebuilt by _rebind() when `bindings_dirty` is set by: the
-	// `changed` signal of the sequence or of any sequence reachable through its sub-sequence
-	// clips, set_sequence(), set_root_node(), entering the tree, or a cached ObjectID failing
-	// to resolve.
+	// Bindings (see TrackBinding). Rebuilt by _rebind(), at the next evaluation or play() inside
+	// the tree, when `bindings_dirty` is set by: the `changed` signal of the sequence or of any
+	// sequence reachable through its sub-sequence clips, set_sequence(), set_root_node(),
+	// entering or leaving the tree, or a cached ObjectID failing to resolve.
 	HashMap<ObjectID, TrackBinding> bindings;
 	HashMap<ObjectID, ObjectID> mixers; // Source AnimationMixer -> its internal SequenceMixer.
 	LocalVector<ObjectID> watched_sequences; // Connected to `changed`, deduplicated.
@@ -139,30 +189,72 @@ private:
 	LocalVector<PendingEvent> pending_events;
 	LocalVector<int> key_indices;
 
+	// Camera cuts. The walk records the shallowest active cut (`cut_candidate`); after the
+	// mixers are applied it becomes `cut_camera` if it differs. The camera current before the
+	// first cut since the last restore is remembered per kind.
+	ObjectID cut_camera;
+	ObjectID cut_candidate;
+	int cut_candidate_depth = 0;
+	ObjectID previous_camera_2d;
+	bool saved_camera_2d = false;
+#ifndef _3D_DISABLED
+	ObjectID previous_camera_3d;
+	bool saved_camera_3d = false;
+	LocalVector<CameraFlag> cut_camera_flags;
+#endif // _3D_DISABLED
+
+	// Audio. `pending_audio` is filled by the walk (cleared, never freed); `audio_voices` holds
+	// the players driven since the last restore.
+	LocalVector<PendingAudio> pending_audio;
+	LocalVector<AudioVoice> audio_voices;
+
+	// Source mixers suspended since the last restore, with their previous `active` value.
+	LocalVector<SuspendedSource> suspended_sources;
+
+	// The warnings of the last bind; a change is printed and shown in the editor.
+	Vector<String> bind_warnings;
+
 	double _get_length() const;
 	void _update_processing();
-	void _restore_state(); // Empty until Task 6 (camera, audio, source mixers).
+	// Forgets the per-track clip state (TrackBinding::last_clip), as after a fresh bind.
+	void _reset_clip_state();
 
 	void _on_sequence_changed();
 	void _unwatch_sequences();
 	// Resolves every track's paths against the root node into `bindings`, creates, reuses or
 	// frees the internal mixers (one per distinct source), tells each which animations it
 	// must mirror, and watches every reachable sequence. Allocates; runs only when dirty.
+	// Then, while playing, suspends any new source mixer, and prints the warnings that are new
+	// since the previous bind (updating the configuration warnings). Those last steps can run
+	// user code (signals, notifications): callers re-check `generation` afterwards.
 	void _rebind();
 	void _bind_sequence(const Ref<Sequence> &p_sequence, Node *p_root, HashSet<ObjectID> &r_visited, HashMap<ObjectID, ObjectID> &r_old_mixers, HashMap<ObjectID, Vector<StringName>> &r_used);
 	SequenceMixer *_get_mixer(AnimationMixer *p_source, HashMap<ObjectID, ObjectID> &r_old_mixers);
+	// Appends one warning per unresolved or wrong-type target, per animation clip whose
+	// animation is missing, per audio clip without a stream, and per track whose clips overlap
+	// more than the track allows (two for animation tracks, one otherwise), for the sequence
+	// and every sequence reachable through its sub-sequence clips. Allocates; never per frame.
+	void _collect_warnings(const Sequence *p_sequence, Node *p_root, HashSet<ObjectID> &r_visited, Vector<String> &r_warnings) const;
+	// The warnings for the current sequence and root node (empty outside the tree), including
+	// one for a root node that does not resolve.
+	Vector<String> _get_binding_warnings() const;
+	// Records and sets `active = false` on every bound source mixer not suspended yet.
+	void _suspend_sources();
 
 	// Applies the scene state of one sequence for the step `(p_prev, p_time]` (local times) and
 	// recurses into active sub-sequence clips with the same root node: the child's time is
 	// the clip's local time, its previous time is mapped the same way after clamping into the
-	// clip (at most its end). Two times are used: clip lookups and weights use the lookup time
-	// `MIN(p_time, length - CMP_EPSILON)`, so the final frame still finds a clip that ends at
-	// the sequence's length (and its weight is not the 0 of its true end); local times of
-	// non-looping animations and of sub-sequences use the true time clamped to the clip end,
-	// so they land exactly on their last frame. Currently pushes the animation instances into
-	// the mixers (applied by the caller once the whole tree is walked); per-track state such
-	// as audio (Task 6) belongs here too. Does not allocate and runs no user code.
-	void _evaluate_sequence(const Ref<Sequence> &p_sequence, double p_prev, double p_time, bool p_seeked, int p_depth);
+	// clip (at most its end), or -1 if the step enters the clip (everything active in the child
+	// is entered too). Two times are used: clip lookups and weights use the lookup time
+	// `MIN(p_time, p_lookup_limit, length - CMP_EPSILON)`, so the final frame still finds a clip
+	// that ends at the sequence's length, or at the end of the sub-sequence clip that trims it
+	// (`p_lookup_limit`, the parent's lookup time mapped into the child), and its weight is not
+	// the 0 of its true end; local times of non-looping animations and of sub-sequences use the
+	// true time clamped to the clip end, so they land exactly on their last frame.
+	// Pushes the animation instances into the mixers, records the shallowest active camera cut
+	// (`cut_candidate`) and the active audio clips (`pending_audio`); the caller applies them
+	// in that order once the whole tree is walked. Does not allocate and runs no user code.
+	void _evaluate_sequence(const Ref<Sequence> &p_sequence, double p_prev, double p_time, bool p_seeked, int p_depth, double p_lookup_limit);
 	// Pushes the active clips of one animation track. In continuous playback, a clip left
 	// during the step with no clip of the track active now is pushed once at its end, so a
 	// frame that jumps past the end still applies the final pose and the keys up to the end.
@@ -171,7 +263,26 @@ private:
 	// Pushes one clip: weighted lookups at `p_lookup_time`, local time from `p_time` clamped
 	// to the clip end for a non-looping source (`p_lookup_time` for a looping one, whose exact
 	// end would wrap to frame 0). The delta is the local advance since `p_prev`, 0 if seeked.
+	// A step that enters the clip (`p_prev` before its start) is pushed as a seek, as
+	// AnimationPlayer does on its first frame: the key range `(from, to]` of continuous playback
+	// would exclude the keys at the clip's first frame; a seek applies the discrete values and
+	// the method key at or before the local time.
 	void _push_animation_clip(TrackBinding &r_binding, const SequenceAnimationClip *p_clip, real_t p_weight, double p_prev, double p_lookup_time, double p_time, bool p_seeked);
+
+	// Makes `cut_candidate` current if it differs from `cut_camera` and emits `cut_changed`.
+	// Returns false if user code took over or freed the player (see `generation`).
+	bool _apply_cut(ObjectID p_self, uint64_t p_evaluation);
+	// Makes a Camera2D or Camera3D current, remembering the previous camera of its kind on the
+	// first cut since the last restore. Returns false for any other node or a camera that
+	// cannot be current (outside the tree, or a disabled Camera2D).
+	bool _make_camera_current(Node *p_camera);
+	// Starts, re-seeks and stops the audio players for `pending_audio`. A stream starts only
+	// while playing, and in the editor never on a seek (a seek there stops it instead). During
+	// continuous playback a stream is re-seeked only when it drifts more than 50 ms. Players
+	// no track drove in this evaluation are stopped. Returns false if user code took over or
+	// freed the player.
+	bool _apply_audio(bool p_seeked, ObjectID p_self, uint64_t p_evaluation);
+	int _find_voice(ObjectID p_player) const;
 
 	// Appends the event keys whose top-level time lies in `(p_from, p_to]` (and inside the
 	// mapping's window) to `pending_events`, recursing into every sub-sequence clip that
@@ -199,8 +310,10 @@ protected:
 	// It is used when playback begins at 0, and for the second half of a loop wrap, which
 	// `advance()` delivers as two calls in order: `(prev, length]`, then `(-1, wrapped]`.
 	//
-	// Order: clear every mixer's instances, push the instances of every animation track
-	// (sub-sequences included), apply each mixer, (Task 6: camera cuts, audio), then events.
+	// Order: clear every mixer's instances, walk the tree (push the instances of every animation
+	// track, find the cut and the active audio clips, sub-sequences included), apply each
+	// mixer, make the cut (shallowest sequence first: a parent's active cut wins over its
+	// sub-sequences'; in a gap the last camera stays), start/stop audio, then events.
 	//
 	// Events: `p_fire_events` is already false in the editor. Every key crossed by the step
 	// is emitted exactly once, in time order across all event tracks, including those inside
@@ -217,6 +330,20 @@ protected:
 	bool _evaluate(double p_prev_time, double p_time, bool p_seeked, bool p_fire_events);
 
 public:
+	virtual PackedStringArray get_configuration_warnings() const override;
+
+	// Undoes the scene changes playback made outside animated properties: makes the camera
+	// that was current before the first cut current again (Camera3D cut cameras also get
+	// their own `current` flag back), stops the streams this player started and gives those
+	// audio players back their previous stream and volume (unless something else replaced the
+	// stream meanwhile), and restores the `active` flag of the suspended source mixers. Then the
+	// next cut is made afresh (and remembers the camera again). Does not change the transport
+	// or animated property values. Called by stop(), at the end of playback, and on leaving the
+	// tree; the editor dock calls it when preview ends without stopping (not exposed to
+	// scripts). Safe to call at any time; calling it while playing un-suspends the sources
+	// until the next play() or rebind.
+	void restore_scene_state();
+
 	void set_sequence(const Ref<Sequence> &p_sequence);
 	Ref<Sequence> get_sequence() const;
 
@@ -245,9 +372,12 @@ public:
 	// `-1` resumes from `current_time` (from 0 if that is the end); any other value starts there.
 	// Emits `started` if the player was not already playing. Keys at exactly 0 fire when
 	// playback starts at 0: from a stopped (or never played) player, from the end, or with an
-	// explicit `play(0)`; not when resuming after a pause at 0.
+	// explicit `play(0)`; not when resuming after a pause at 0. Suspends the source mixers and
+	// resumes the streams pause() paused.
 	void play(double p_from = -1.0);
+	// Holds the current frame; the streams this player started are paused (`stream_paused`).
 	void pause();
+	// Rewinds to 0 and calls restore_scene_state().
 	void stop();
 	// Clamped to `[0, length]`; does not change the playing state. With `p_fire_events`, a
 	// forward seek emits the keys in `(current_time, p_time]`; a backward seek emits nothing.

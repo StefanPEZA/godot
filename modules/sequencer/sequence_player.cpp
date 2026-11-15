@@ -36,8 +36,70 @@
 #include "core/math/math_funcs.h"
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
+#include "scene/2d/audio_stream_player_2d.h"
+#include "scene/2d/camera_2d.h"
+#include "scene/audio/audio_stream_player.h"
 #include "scene/main/scene_tree.h"
+#include "scene/main/viewport.h"
 #include "scene/resources/animation.h"
+
+#ifndef _3D_DISABLED
+#include "scene/3d/audio_stream_player_3d.h"
+#include "scene/3d/camera_3d.h"
+#endif // _3D_DISABLED
+
+// Calls `p_func` with the node cast to the audio player class it is, and returns whether it
+// is one. The three classes share their playback API but no base class.
+template <typename F>
+static bool _with_audio_player(Node *p_node, F &&p_func) {
+	if (AudioStreamPlayer *player = Object::cast_to<AudioStreamPlayer>(p_node)) {
+		p_func(player);
+		return true;
+	}
+	if (AudioStreamPlayer2D *player = Object::cast_to<AudioStreamPlayer2D>(p_node)) {
+		p_func(player);
+		return true;
+	}
+#ifndef _3D_DISABLED
+	if (AudioStreamPlayer3D *player = Object::cast_to<AudioStreamPlayer3D>(p_node)) {
+		p_func(player);
+		return true;
+	}
+#endif // _3D_DISABLED
+	return false;
+}
+
+static bool _is_audio_player(const Node *p_node) {
+	return Object::cast_to<AudioStreamPlayer>(p_node) || Object::cast_to<AudioStreamPlayer2D>(p_node)
+#ifndef _3D_DISABLED
+			|| Object::cast_to<AudioStreamPlayer3D>(p_node)
+#endif // _3D_DISABLED
+			;
+}
+
+static bool _is_camera(const Node *p_node) {
+	return Object::cast_to<Camera2D>(p_node)
+#ifndef _3D_DISABLED
+			|| Object::cast_to<Camera3D>(p_node)
+#endif // _3D_DISABLED
+			;
+}
+
+// (Re)starts the stream at `p_position`. The previous playback is stopped first: with a
+// polyphony above 1 the player would otherwise layer the two. Past the end of a stream of
+// known length there is nothing left to play.
+template <typename T>
+static void _play_stream_at(T *p_player, const Ref<AudioStream> &p_stream, double p_position) {
+	p_player->stop();
+	const double length = p_stream->get_length();
+	if (length <= 0.0 || p_position < length) {
+		p_player->play(p_position);
+	}
+}
+
+static String _track_label(const SequenceTrack *p_track) {
+	return p_track->get_track_name().is_empty() ? p_track->get_class() : p_track->get_track_name();
+}
 
 double SequencePlayer::_get_length() const {
 	return sequence.is_valid() ? sequence->get_length() : 0.0;
@@ -50,8 +112,125 @@ void SequencePlayer::_update_processing() {
 	set_physics_process_internal(run && process_callback == PROCESS_CALLBACK_PHYSICS);
 }
 
-void SequencePlayer::_restore_state() {
-	// Task 6: restore the previous camera, stop audio and re-activate source mixers.
+void SequencePlayer::_reset_clip_state() {
+	for (KeyValue<ObjectID, TrackBinding> &E : bindings) {
+		E.value.last_clip = -1;
+	}
+}
+
+void SequencePlayer::restore_scene_state() {
+	// Everything is taken out of the members before acting: restoring runs user code (camera
+	// notifications, signals) that may play, stop or restore again. The emptied vectors are put
+	// back afterwards, if nothing refilled them, to keep their capacity.
+	cut_camera = ObjectID();
+	const bool restore_2d = saved_camera_2d;
+	const ObjectID previous_2d = previous_camera_2d;
+	saved_camera_2d = false;
+	previous_camera_2d = ObjectID();
+#ifndef _3D_DISABLED
+	const bool restore_3d = saved_camera_3d;
+	const ObjectID previous_3d = previous_camera_3d;
+	saved_camera_3d = false;
+	previous_camera_3d = ObjectID();
+	LocalVector<CameraFlag> flags = std::move(cut_camera_flags);
+#endif // _3D_DISABLED
+	LocalVector<AudioVoice> voices = std::move(audio_voices);
+	LocalVector<SuspendedSource> sources = std::move(suspended_sources);
+
+	// Audio: stop what this player started; give the players their own stream and volume back
+	// unless something else assigned a stream since.
+	for (const AudioVoice &voice : voices) {
+		Node *node = ObjectDB::get_instance<Node>(voice.player);
+		if (!node) {
+			continue;
+		}
+		_with_audio_player(node, [&](auto *p_player) {
+			if (voice.clip.is_valid()) {
+				p_player->stop();
+			}
+			if (p_player->get_stream() == voice.assigned_stream) {
+				p_player->set_volume_db(voice.original_volume_db);
+				if (voice.original_stream != voice.assigned_stream) {
+					p_player->set_stream(voice.original_stream); // Last: it emits a signal.
+				}
+			}
+		});
+	}
+
+	// Cameras.
+	if (restore_2d) {
+		Camera2D *previous = ObjectDB::get_instance<Camera2D>(previous_2d);
+		if (previous && previous->is_inside_tree() && previous->is_enabled() && !previous->is_current()) {
+			previous->make_current();
+		}
+	}
+#ifndef _3D_DISABLED
+	if (restore_3d) {
+		Camera3D *previous = ObjectDB::get_instance<Camera3D>(previous_3d);
+		if (previous && previous->is_inside_tree()) {
+			previous->make_current();
+		}
+		// Clear the `current` flag the cut set on cameras that did not have it.
+		for (const CameraFlag &flag : flags) {
+			Camera3D *camera = ObjectDB::get_instance<Camera3D>(flag.camera);
+			if (camera && !flag.was_current && flag.camera != previous_3d) {
+				camera->clear_current(false);
+			}
+		}
+	}
+#endif // _3D_DISABLED
+
+	// Source mixers.
+	for (const SuspendedSource &suspended : sources) {
+		AnimationMixer *source = ObjectDB::get_instance<AnimationMixer>(suspended.source);
+		if (source) {
+			source->set_active(suspended.was_active);
+		}
+	}
+
+#ifndef _3D_DISABLED
+	if (cut_camera_flags.is_empty()) {
+		flags.clear();
+		cut_camera_flags = std::move(flags);
+	}
+#endif // _3D_DISABLED
+	if (audio_voices.is_empty()) {
+		voices.clear();
+		audio_voices = std::move(voices);
+	}
+	if (suspended_sources.is_empty()) {
+		sources.clear();
+		suspended_sources = std::move(sources);
+	}
+}
+
+void SequencePlayer::_suspend_sources() {
+	// Recorded first, then deactivated: deactivating emits `caches_cleared`, whose handlers may
+	// re-enter (the callers re-check `generation`), so the loop below re-reads the size.
+	const uint32_t first = suspended_sources.size();
+	for (const KeyValue<ObjectID, ObjectID> &E : mixers) {
+		bool known = false;
+		for (const SuspendedSource &suspended : suspended_sources) {
+			if (suspended.source == E.key) {
+				known = true;
+				break;
+			}
+		}
+		const AnimationMixer *source = ObjectDB::get_instance<AnimationMixer>(E.key);
+		if (known || !source) {
+			continue;
+		}
+		SuspendedSource suspended;
+		suspended.source = E.key;
+		suspended.was_active = source->is_active();
+		suspended_sources.push_back(suspended);
+	}
+	for (uint32_t i = first; i < suspended_sources.size(); i++) {
+		AnimationMixer *source = ObjectDB::get_instance<AnimationMixer>(suspended_sources[i].source);
+		if (source) {
+			source->set_active(false);
+		}
+	}
 }
 
 // Binding
@@ -114,8 +293,8 @@ void SequencePlayer::_bind_sequence(const Ref<Sequence> &p_sequence, Node *p_roo
 		if (const SequenceAnimationTrack *animation_track = Object::cast_to<SequenceAnimationTrack>(track.ptr())) {
 			Node *node = p_root ? p_root->get_node_or_null(animation_track->get_mixer()) : nullptr;
 			AnimationMixer *source = Object::cast_to<AnimationMixer>(node);
-			// Unresolved or wrong type: left unbound, the clips are skipped (Task 6 warns). Our own
-			// internal mixers are never sources.
+			// Unresolved or wrong type: left unbound, the clips are skipped (_collect_warnings()
+			// reports it). Our own internal mixers are never sources.
 			if (source && !Object::cast_to<SequenceMixer>(source)) {
 				binding.target = source->get_instance_id();
 				binding.mixer = _get_mixer(source, r_old_mixers);
@@ -126,6 +305,18 @@ void SequencePlayer::_bind_sequence(const Ref<Sequence> &p_sequence, Node *p_roo
 						used.push_back(clip->get_animation());
 					}
 				}
+			}
+		} else if (const SequenceAudioTrack *audio_track = Object::cast_to<SequenceAudioTrack>(track.ptr())) {
+			Node *node = p_root ? p_root->get_node_or_null(audio_track->get_player()) : nullptr;
+			if (_is_audio_player(node)) {
+				binding.target = node->get_instance_id();
+			}
+		} else if (const SequenceCameraCutTrack *cut_track = Object::cast_to<SequenceCameraCutTrack>(track.ptr())) {
+			binding.clip_targets.resize(cut_track->get_clip_count());
+			for (int j = 0; j < cut_track->get_clip_count(); j++) {
+				const Ref<SequenceCameraCutClip> clip = cut_track->get_clip(j);
+				Node *node = clip.is_valid() && p_root ? p_root->get_node_or_null(clip->get_camera()) : nullptr;
+				binding.clip_targets[j] = _is_camera(node) ? node->get_instance_id() : ObjectID();
 			}
 		} else if (const SequenceSubSequenceTrack *sub_track = Object::cast_to<SequenceSubSequenceTrack>(track.ptr())) {
 			for (int j = 0; j < sub_track->get_clip_count(); j++) {
@@ -138,6 +329,123 @@ void SequencePlayer::_bind_sequence(const Ref<Sequence> &p_sequence, Node *p_roo
 
 		bindings.insert(track->get_instance_id(), binding);
 	}
+}
+
+void SequencePlayer::_collect_warnings(const Sequence *p_sequence, Node *p_root, HashSet<ObjectID> &r_visited, Vector<String> &r_warnings) const {
+	const ObjectID sequence_id = p_sequence->get_instance_id();
+	if (r_visited.has(sequence_id)) {
+		return;
+	}
+	r_visited.insert(sequence_id);
+
+	for (int i = 0; i < p_sequence->get_track_count(); i++) {
+		const Ref<SequenceTrack> track = p_sequence->get_track(i);
+		if (track.is_null()) {
+			continue;
+		}
+		const String label = _track_label(track.ptr());
+
+		if (const SequenceAnimationTrack *animation_track = Object::cast_to<SequenceAnimationTrack>(track.ptr())) {
+			Node *node = p_root->get_node_or_null(animation_track->get_mixer());
+			const AnimationMixer *source = Object::cast_to<AnimationMixer>(node);
+			if (!node) {
+				r_warnings.push_back(vformat(RTR("Track \"%s\": the mixer \"%s\" was not found."), label, animation_track->get_mixer()));
+			} else if (!source || Object::cast_to<SequenceMixer>(node)) {
+				r_warnings.push_back(vformat(RTR("Track \"%s\": \"%s\" is not an AnimationMixer (such as an AnimationPlayer)."), label, animation_track->get_mixer()));
+			} else {
+				for (int j = 0; j < animation_track->get_clip_count(); j++) {
+					const Ref<SequenceAnimationClip> clip = animation_track->get_clip(j);
+					if (clip.is_null()) {
+						continue;
+					}
+					if (clip->get_animation() == StringName()) {
+						r_warnings.push_back(vformat(RTR("Track \"%s\": the clip at %s s has no animation."), label, String::num(clip->get_start(), 3)));
+					} else if (!source->has_animation(clip->get_animation())) {
+						r_warnings.push_back(vformat(RTR("Track \"%s\": the animation \"%s\" was not found in \"%s\"."), label, clip->get_animation(), animation_track->get_mixer()));
+					}
+				}
+			}
+		} else if (const SequenceAudioTrack *audio_track = Object::cast_to<SequenceAudioTrack>(track.ptr())) {
+			const Node *node = p_root->get_node_or_null(audio_track->get_player());
+			if (!node) {
+				r_warnings.push_back(vformat(RTR("Track \"%s\": the audio player \"%s\" was not found."), label, audio_track->get_player()));
+			} else if (!_is_audio_player(node)) {
+				r_warnings.push_back(vformat(RTR("Track \"%s\": \"%s\" is not an AudioStreamPlayer, AudioStreamPlayer2D or AudioStreamPlayer3D."), label, audio_track->get_player()));
+			}
+			for (int j = 0; j < audio_track->get_clip_count(); j++) {
+				const Ref<SequenceAudioClip> clip = audio_track->get_clip(j);
+				if (clip.is_valid() && clip->get_stream().is_null()) {
+					r_warnings.push_back(vformat(RTR("Track \"%s\": the clip at %s s has no stream."), label, String::num(clip->get_start(), 3)));
+				}
+			}
+		} else if (const SequenceCameraCutTrack *cut_track = Object::cast_to<SequenceCameraCutTrack>(track.ptr())) {
+			for (int j = 0; j < cut_track->get_clip_count(); j++) {
+				const Ref<SequenceCameraCutClip> clip = cut_track->get_clip(j);
+				if (clip.is_null()) {
+					continue;
+				}
+				const Node *node = p_root->get_node_or_null(clip->get_camera());
+				if (!node) {
+					r_warnings.push_back(vformat(RTR("Track \"%s\": the camera \"%s\" of the clip at %s s was not found."), label, clip->get_camera(), String::num(clip->get_start(), 3)));
+				} else if (!_is_camera(node)) {
+#ifndef _3D_DISABLED
+					r_warnings.push_back(vformat(RTR("Track \"%s\": \"%s\" (the clip at %s s) is not a Camera2D or Camera3D."), label, clip->get_camera(), String::num(clip->get_start(), 3)));
+#else
+					r_warnings.push_back(vformat(RTR("Track \"%s\": \"%s\" (the clip at %s s) is not a Camera2D."), label, clip->get_camera(), String::num(clip->get_start(), 3)));
+#endif // _3D_DISABLED
+				}
+			}
+		} else if (const SequenceSubSequenceTrack *sub_track = Object::cast_to<SequenceSubSequenceTrack>(track.ptr())) {
+			for (int j = 0; j < sub_track->get_clip_count(); j++) {
+				const Ref<SequenceSubSequenceClip> clip = sub_track->get_clip(j);
+				if (clip.is_valid() && clip->get_sequence().is_valid()) {
+					_collect_warnings(clip->get_sequence().ptr(), p_root, r_visited, r_warnings);
+				}
+			}
+		}
+
+		// Saved data can hold overlaps the editor would refuse. Clips are sorted by start, so
+		// the clips overlapping a clip's start are the earlier ones still running there.
+		const int allowed = Object::cast_to<SequenceAnimationTrack>(track.ptr()) ? 2 : 1;
+		for (int j = 1; j < track->get_clip_count(); j++) {
+			const double start = track->get_clip(j)->get_start();
+			int running = 0;
+			for (int k = 0; k < j; k++) {
+				if (track->get_clip(k)->get_end() > start) {
+					running++;
+				}
+			}
+			if (running >= allowed) {
+				r_warnings.push_back(allowed == 2
+								? vformat(RTR("Track \"%s\": more than two clips overlap at %s s."), label, String::num(start, 3))
+								: vformat(RTR("Track \"%s\": clips overlap at %s s."), label, String::num(start, 3)));
+				break;
+			}
+		}
+	}
+}
+
+Vector<String> SequencePlayer::_get_binding_warnings() const {
+	Vector<String> warnings;
+	if (!is_inside_tree() || sequence.is_null()) {
+		return warnings;
+	}
+	Node *root = get_node_or_null(root_node);
+	if (!root) {
+		warnings.push_back(vformat(RTR("The root node \"%s\" was not found: no track can be bound."), root_node));
+		return warnings;
+	}
+	HashSet<ObjectID> visited;
+	_collect_warnings(sequence.ptr(), root, visited, warnings);
+	return warnings;
+}
+
+PackedStringArray SequencePlayer::get_configuration_warnings() const {
+	PackedStringArray warnings = Node::get_configuration_warnings();
+	for (const String &warning : _get_binding_warnings()) {
+		warnings.push_back(warning);
+	}
+	return warnings;
 }
 
 void SequencePlayer::_rebind() {
@@ -173,6 +481,23 @@ void SequencePlayer::_rebind() {
 			mixer->queue_free();
 		}
 	}
+
+	// The binding data is complete; what follows can run user code.
+	const Vector<String> warnings = _get_binding_warnings();
+	if (warnings != bind_warnings) {
+		// Printed when they appear, not on every bind: in the editor every edit rebinds.
+		const Vector<String> previous = bind_warnings;
+		bind_warnings = warnings;
+		for (const String &warning : warnings) {
+			if (!previous.has(warning)) {
+				WARN_PRINT(vformat("%s: %s", is_inside_tree() ? String(get_path()) : String(get_name()), warning));
+			}
+		}
+		update_configuration_warnings();
+	}
+	if (playing) {
+		_suspend_sources(); // A source new to this bind.
+	}
 }
 
 // Evaluation
@@ -202,15 +527,18 @@ void SequencePlayer::_push_animation_clip(TrackBinding &r_binding, const Sequenc
 	// the lookup time: its exact end would wrap to frame 0.
 	const double time = loops ? p_lookup_time : MIN(p_time, p_clip->get_end());
 	const double local_time = p_clip->get_local_time(time, animation_length, loops);
+	// A step that enters the clip is pushed as a seek (see the header): continuous playback
+	// would skip the keys at the clip's first frame.
+	const bool seeked = p_seeked || p_prev < p_clip->get_start();
 
 	double delta = 0.0;
-	if (!p_seeked) {
+	if (!seeked) {
 		// The local-time advance of this step, counted from the clip start if the clip began
 		// during it. A held last frame does not advance.
 		const double from = CLAMP(p_prev, p_clip->get_start(), time);
 		delta = loops ? (time - from) * p_clip->get_speed() : local_time - p_clip->get_local_time(from, animation_length, false);
 	}
-	r_binding.mixer->push_instance(animation_name, local_time, delta, p_weight, p_seeked);
+	r_binding.mixer->push_instance(animation_name, local_time, delta, p_weight, seeked);
 }
 
 void SequencePlayer::_evaluate_animation_track(const SequenceAnimationTrack *p_track, double p_prev, double p_lookup_time, double p_time, bool p_seeked) {
@@ -238,8 +566,10 @@ void SequencePlayer::_evaluate_animation_track(const SequenceAnimationTrack *p_t
 
 	// Leaving a clip during continuous playback, with no clip of the track active now: apply
 	// it once more at its end, so its final pose and the keys between the previous time and
-	// its end are not skipped by a frame that jumps past the end.
-	if (count > 0 || previous < 0 || p_seeked || previous >= p_track->get_clip_count()) {
+	// its end are not skipped by a frame that jumps past the end. A step from "before the
+	// start" (a negative previous time: a start, a loop wrap, or entering a sub-sequence clip)
+	// comes from elsewhere and leaves nothing.
+	if (count > 0 || previous < 0 || p_seeked || p_prev < 0.0 || previous >= p_track->get_clip_count()) {
 		return;
 	}
 	const Ref<SequenceClip> clip_ref = p_track->get_clip(previous);
@@ -256,12 +586,12 @@ void SequencePlayer::_evaluate_animation_track(const SequenceAnimationTrack *p_t
 	}
 }
 
-void SequencePlayer::_evaluate_sequence(const Ref<Sequence> &p_sequence, double p_prev, double p_time, bool p_seeked, int p_depth) {
+void SequencePlayer::_evaluate_sequence(const Ref<Sequence> &p_sequence, double p_prev, double p_time, bool p_seeked, int p_depth, double p_lookup_limit) {
 	if (p_depth >= MAX_SUB_SEQUENCE_DEPTH) {
 		return;
 	}
 	const double length = p_sequence->get_length();
-	const double lookup_time = MIN(p_time, length - CMP_EPSILON);
+	const double lookup_time = MIN(MIN(p_time, p_lookup_limit), length - CMP_EPSILON);
 	const double time = MIN(p_time, length);
 	const double prev = MIN(p_prev, time);
 
@@ -274,6 +604,33 @@ void SequencePlayer::_evaluate_sequence(const Ref<Sequence> &p_sequence, double 
 
 		if (const SequenceAnimationTrack *animation_track = Object::cast_to<SequenceAnimationTrack>(track.ptr())) {
 			_evaluate_animation_track(animation_track, prev, lookup_time, time, p_seeked);
+		} else if (const SequenceCameraCutTrack *cut_track = Object::cast_to<SequenceCameraCutTrack>(track.ptr())) {
+			// The shallowest active cut wins; at equal depth, the first in walk order.
+			if (cut_candidate.is_valid() && cut_candidate_depth <= p_depth) {
+				continue;
+			}
+			const int index = cut_track->find_clip_at(lookup_time);
+			const TrackBinding *binding = bindings.getptr(track->get_instance_id());
+			if (index >= 0 && binding && uint32_t(index) < binding->clip_targets.size() && binding->clip_targets[index].is_valid()) {
+				cut_candidate = binding->clip_targets[index];
+				cut_candidate_depth = p_depth;
+			}
+		} else if (const SequenceAudioTrack *audio_track = Object::cast_to<SequenceAudioTrack>(track.ptr())) {
+			const TrackBinding *binding = bindings.getptr(track->get_instance_id());
+			const int index = audio_track->find_clip_at(lookup_time);
+			if (!binding || binding->target.is_null() || index < 0) {
+				continue;
+			}
+			const Ref<SequenceClip> clip_ref = audio_track->get_clip(index);
+			const SequenceAudioClip *clip = Object::cast_to<SequenceAudioClip>(clip_ref.ptr());
+			if (!clip) {
+				continue;
+			}
+			PendingAudio pending;
+			pending.player = binding->target;
+			pending.clip = clip->get_instance_id();
+			pending.local_time = clip->get_local_time(lookup_time);
+			pending_audio.push_back(pending);
 		} else if (const SequenceSubSequenceTrack *sub_track = Object::cast_to<SequenceSubSequenceTrack>(track.ptr())) {
 			const int index = sub_track->find_clip_at(lookup_time);
 			if (index < 0) {
@@ -288,11 +645,15 @@ void SequencePlayer::_evaluate_sequence(const Ref<Sequence> &p_sequence, double 
 			if (child.is_null()) {
 				continue;
 			}
-			// The true time, clamped into the clip: the child applies its own lookup epsilon.
+			// The true time, clamped into the clip: the child applies its own lookup epsilon. A
+			// step that enters the clip enters everything active in the child: "before the start".
 			const double clip_time = MIN(time, clip->get_end());
 			const double child_time = clip->get_local_time(clip_time);
-			const double child_prev = clip->get_local_time(CLAMP(prev, clip->get_start(), clip_time));
-			_evaluate_sequence(child, child_prev, child_time, p_seeked, p_depth + 1);
+			const double child_prev = prev < clip->get_start() ? -1.0 : clip->get_local_time(MIN(prev, clip_time));
+			// The child looks up just before where this clip's lookup lands (at most just before
+			// the clip end), so a child clip ending where this clip trims the child is still found.
+			const double child_limit = MIN(clip->get_local_time(lookup_time), clip->get_local_time(clip->get_end()) - CMP_EPSILON);
+			_evaluate_sequence(child, child_prev, child_time, p_seeked, p_depth + 1, child_limit);
 		}
 	}
 }
@@ -422,12 +783,25 @@ bool SequencePlayer::_evaluate(double p_prev_time, double p_time, bool p_seeked,
 		}
 		if (bindings_dirty) {
 			_rebind();
+			// Suspending a new source or reporting warnings can run user code.
+			if (!_is_unchanged(self, evaluation)) {
+				return false;
+			}
 		}
 
 		for (const KeyValue<ObjectID, ObjectID> &E : mixers) {
-			ObjectDB::get_instance<SequenceMixer>(E.value)->clear_instances(); // Verified above.
+			SequenceMixer *mixer = ObjectDB::get_instance<SequenceMixer>(E.value);
+			if (!mixer) {
+				// Only user code run by the rebind above can have freed it: skip this frame.
+				bindings_dirty = true;
+				return true;
+			}
+			mixer->clear_instances();
 		}
-		_evaluate_sequence(evaluated, p_prev_time, p_time, p_seeked, 0);
+		cut_candidate = ObjectID();
+		cut_candidate_depth = MAX_SUB_SEQUENCE_DEPTH;
+		pending_audio.clear();
+		_evaluate_sequence(evaluated, p_prev_time, p_time, p_seeked, 0, Math::INF);
 		for (const KeyValue<ObjectID, ObjectID> &E : mixers) {
 			// Looked up again: a script setter run by an earlier mixer's apply() may free one.
 			SequenceMixer *mixer = ObjectDB::get_instance<SequenceMixer>(E.value);
@@ -441,13 +815,206 @@ bool SequencePlayer::_evaluate(double p_prev_time, double p_time, bool p_seeked,
 				return false;
 			}
 		}
-	}
 
-	// Task 6: camera cuts, then audio.
+		// The mixers are applied, so a new cut camera is already in its animated pose.
+		if (!_apply_cut(self, evaluation)) {
+			return false;
+		}
+		if (!_apply_audio(p_seeked, self, evaluation)) {
+			return false;
+		}
+	}
 
 	// An empty range fires nothing; so does a backward seek.
 	if (p_fire_events && p_time > p_prev_time) {
 		return _fire_events(evaluated.ptr(), p_prev_time, p_time, self, evaluation);
+	}
+	return true;
+}
+
+bool SequencePlayer::_make_camera_current(Node *p_camera) {
+	if (!p_camera->is_inside_tree()) {
+		return false;
+	}
+	if (Camera2D *camera = Object::cast_to<Camera2D>(p_camera)) {
+		if (!camera->is_enabled()) {
+			return false; // A disabled Camera2D cannot be current.
+		}
+		if (!saved_camera_2d) {
+			// The camera's own viewport: a custom viewport is not tracked (see the report).
+			const Camera2D *previous = camera->get_viewport()->get_camera_2d();
+			previous_camera_2d = previous ? previous->get_instance_id() : ObjectID();
+			saved_camera_2d = true;
+		}
+		camera->make_current();
+		return true;
+	}
+#ifndef _3D_DISABLED
+	if (Camera3D *camera = Object::cast_to<Camera3D>(p_camera)) {
+		if (!saved_camera_3d) {
+			const Camera3D *previous = camera->get_viewport()->get_camera_3d();
+			previous_camera_3d = previous ? previous->get_instance_id() : ObjectID();
+			saved_camera_3d = true;
+		}
+		const ObjectID id = camera->get_instance_id();
+		bool known = false;
+		for (const CameraFlag &flag : cut_camera_flags) {
+			if (flag.camera == id) {
+				known = true;
+				break;
+			}
+		}
+		if (!known) {
+			CameraFlag flag;
+			flag.camera = id;
+			flag.was_current = camera->is_current();
+			cut_camera_flags.push_back(flag);
+		}
+		camera->make_current();
+		return true;
+	}
+#endif // _3D_DISABLED
+	return false;
+}
+
+bool SequencePlayer::_apply_cut(ObjectID p_self, uint64_t p_evaluation) {
+	const ObjectID camera_id = cut_candidate;
+	if (camera_id.is_null() || camera_id == cut_camera) {
+		return true; // No active cut (a gap keeps the last camera), or no change.
+	}
+	Node *camera = ObjectDB::get_instance<Node>(camera_id);
+	if (!camera) {
+		bindings_dirty = true; // Freed.
+		return true;
+	}
+	if (!_make_camera_current(camera)) {
+		return true;
+	}
+	cut_camera = camera_id;
+	// Becoming current notifies the camera, which can run a script.
+	if (!_is_unchanged(p_self, p_evaluation)) {
+		return false;
+	}
+	camera = ObjectDB::get_instance<Node>(camera_id);
+	if (!camera) {
+		return true;
+	}
+	emit_signal(SNAME("cut_changed"), camera);
+	return _is_unchanged(p_self, p_evaluation);
+}
+
+int SequencePlayer::_find_voice(ObjectID p_player) const {
+	for (uint32_t i = 0; i < audio_voices.size(); i++) {
+		if (audio_voices[i].player == p_player) {
+			return i;
+		}
+	}
+	return -1;
+}
+
+bool SequencePlayer::_apply_audio(bool p_seeked, ObjectID p_self, uint64_t p_evaluation) {
+	const bool editor = Engine::get_singleton()->is_editor_hint();
+	// Audio starts only during playback; in the editor not on a seek either (scrubbing is silent).
+	const bool may_start = playing && !(editor && p_seeked);
+	for (AudioVoice &voice : audio_voices) {
+		voice.seen = false;
+	}
+
+	for (uint32_t i = 0; i < pending_audio.size(); i++) {
+		const PendingAudio pending = pending_audio[i];
+		Node *node = ObjectDB::get_instance<Node>(pending.player);
+		if (!node) {
+			bindings_dirty = true; // Freed.
+			continue;
+		}
+		// Looked up again: user code since the walk may have edited the sequence.
+		const SequenceAudioClip *clip = ObjectDB::get_instance<SequenceAudioClip>(pending.clip);
+		const Ref<AudioStream> stream = clip ? clip->get_stream() : Ref<AudioStream>();
+		if (stream.is_null() || !node->is_inside_tree()) {
+			continue; // A clip without a stream is silent (and reported).
+		}
+		int index = _find_voice(pending.player);
+		if (index >= 0 && audio_voices[index].seen) {
+			continue; // Several tracks drive this player: the first in walk order wins.
+		}
+
+		if (index >= 0 && audio_voices[index].clip == pending.clip) {
+			// The clip keeps playing.
+			audio_voices[index].seen = true;
+			if (p_seeked && editor) {
+				audio_voices[index].clip = ObjectID(); // Restarted by the next playback step.
+				_with_audio_player(node, [](auto *p_player) { p_player->stop(); });
+			} else if (playing) {
+				_with_audio_player(node, [&](auto *p_player) {
+					// During continuous playback only a drifting stream is re-seeked (a stream that
+					// ended before the clip stays silent); a seek always re-seeks.
+					if (p_seeked || (p_player->is_playing() && Math::abs(p_player->get_playback_position() - pending.local_time) > MAX_AUDIO_DRIFT)) {
+						_play_stream_at(p_player, stream, pending.local_time);
+					}
+				});
+			}
+			continue;
+		}
+
+		// Another clip on this player, or none yet.
+		if (index >= 0) {
+			AudioVoice &voice = audio_voices[index];
+			voice.seen = true;
+			if (voice.clip.is_valid()) {
+				voice.clip = ObjectID();
+				_with_audio_player(node, [](auto *p_player) { p_player->stop(); });
+			}
+		}
+		if (!may_start) {
+			continue; // Started by the first playback step that finds it.
+		}
+		if (index < 0) {
+			AudioVoice voice;
+			voice.player = pending.player;
+			_with_audio_player(node, [&](auto *p_player) {
+				voice.original_stream = p_player->get_stream();
+				voice.original_volume_db = p_player->get_volume_db();
+			});
+			audio_voices.push_back(voice);
+			index = audio_voices.size() - 1;
+		}
+		AudioVoice &voice = audio_voices[index];
+		voice.seen = true;
+		voice.clip = pending.clip;
+		voice.assigned_stream = stream;
+
+		bool assigned = false;
+		_with_audio_player(node, [&](auto *p_player) {
+			p_player->set_volume_db(clip->get_volume_db());
+			if (p_player->get_stream() != stream) {
+				p_player->set_stream(stream);
+				assigned = true;
+			}
+		});
+		if (assigned) {
+			// Assigning a stream emits `property_list_changed`, which can run user code.
+			if (!_is_unchanged(p_self, p_evaluation)) {
+				return false;
+			}
+			node = ObjectDB::get_instance<Node>(pending.player);
+			if (!node || !node->is_inside_tree()) {
+				continue;
+			}
+		}
+		_with_audio_player(node, [&](auto *p_player) { _play_stream_at(p_player, stream, pending.local_time); });
+	}
+
+	// Players no track drove in this evaluation: their clip ended, or its track was disabled or
+	// left with its sub-sequence clip.
+	for (AudioVoice &voice : audio_voices) {
+		if (voice.seen || voice.clip.is_null()) {
+			continue;
+		}
+		voice.clip = ObjectID();
+		Node *node = ObjectDB::get_instance<Node>(voice.player);
+		if (node) {
+			_with_audio_player(node, [](auto *p_player) { p_player->stop(); });
+		}
 	}
 	return true;
 }
@@ -462,6 +1029,9 @@ void SequencePlayer::_notification(int p_what) {
 			// Paths may resolve differently in the next tree; stop listening until then.
 			_unwatch_sequences();
 			bindings_dirty = true;
+			// The scene this player drove must not keep its camera, audio or suspended mixers.
+			// Still playing: re-entering the tree rebinds and suspends the sources again.
+			restore_scene_state();
 		} break;
 
 		case NOTIFICATION_READY: {
@@ -495,11 +1065,12 @@ void SequencePlayer::set_sequence(const Ref<Sequence> &p_sequence) {
 	_unwatch_sequences();
 	bindings_dirty = true;
 	generation++;
-	if (sequence.is_null() && playing) {
+	current_time = MIN(current_time, _get_length());
+	if (sequence.is_null()) {
 		playing = false;
 		_update_processing();
+		restore_scene_state(); // Playback ends with the sequence.
 	}
-	current_time = MIN(current_time, _get_length());
 }
 
 Ref<Sequence> SequencePlayer::get_sequence() const {
@@ -593,8 +1164,32 @@ void SequencePlayer::play(double p_from) {
 
 	playing = true;
 	at_start = false;
-	generation++;
+	const uint64_t transport = ++generation;
 	_update_processing();
+
+	if (!was_playing) {
+		// Resume the streams pause() paused.
+		for (const AudioVoice &voice : audio_voices) {
+			Node *node = voice.clip.is_valid() ? ObjectDB::get_instance<Node>(voice.player) : nullptr;
+			if (node) {
+				_with_audio_player(node, [](auto *p_player) { p_player->set_stream_paused(false); });
+			}
+		}
+	}
+	if (is_inside_tree()) {
+		// Suspend the source mixers now (the rebind does it while playing): a resume does not
+		// evaluate before the next advance().
+		const ObjectID self = get_instance_id();
+		if (bindings_dirty) {
+			_rebind();
+		} else {
+			_suspend_sources();
+		}
+		if (!_is_unchanged(self, transport)) {
+			return; // Deactivating a source ran user code that took over.
+		}
+	}
+
 	if (!was_playing && !_emit_checked(SNAME("started"))) {
 		return; // A handler stopped, sought, restarted or freed the player.
 	}
@@ -611,6 +1206,12 @@ void SequencePlayer::pause() {
 	// pauses, and a paused end frame simply holds.
 	playing = false;
 	_update_processing();
+	for (const AudioVoice &voice : audio_voices) {
+		Node *node = voice.clip.is_valid() ? ObjectDB::get_instance<Node>(voice.player) : nullptr;
+		if (node) {
+			_with_audio_player(node, [](auto *p_player) { p_player->set_stream_paused(true); });
+		}
+	}
 }
 
 void SequencePlayer::stop() {
@@ -619,7 +1220,8 @@ void SequencePlayer::stop() {
 	current_time = 0.0;
 	at_start = true;
 	generation++;
-	_restore_state();
+	_reset_clip_state();
+	restore_scene_state();
 }
 
 void SequencePlayer::seek(double p_time, bool p_fire_events) {
@@ -673,6 +1275,12 @@ void SequencePlayer::advance(double p_delta) {
 
 	playing = false;
 	_update_processing();
+	const ObjectID self = get_instance_id();
+	const uint64_t transport = generation;
+	restore_scene_state();
+	if (!_is_unchanged(self, transport)) {
+		return; // Restoring ran user code that took over.
+	}
 	if (!editor) {
 		if (!_emit_checked(SNAME("finished"))) {
 			return; // A handler restarted, sought or freed the player: do not quit.
