@@ -42,6 +42,7 @@ class GraphNode;
 class Label;
 class PopupMenu;
 class VFXGraph;
+class VFXOperatorMenu;
 
 // The operator part of the VFXGraph: the input ports under the block rows of the Initialize and
 // Update nodes, one GraphNode per operator, the connections of their links and the operator
@@ -82,23 +83,6 @@ public:
 	};
 
 private:
-	enum MenuGroup {
-		MENU_INPUTS,
-		MENU_MATH,
-		MENU_VECTOR,
-		MENU_SAMPLING,
-		MENU_MAX,
-	};
-
-	// An item of the "Add Operator" menu: a class, and for operators with an `operation`
-	// setting, one of its operations.
-	struct MenuItem {
-		StringName class_name;
-		int operation = -1;
-		String text;
-		MenuGroup group = MENU_MATH;
-	};
-
 	// An input that can be linked, as the data knows it (it outlives a rebuild): an operator's
 	// input port, or a block's property.
 	struct InputRef {
@@ -174,10 +158,8 @@ private:
 	// An operator just added: selected (and so inspected) once its node is built.
 	SelectedOperator select_after_rebuild;
 
-	PopupMenu *menu = nullptr;
-	PopupMenu *submenus[MENU_MAX] = {};
-	// Sorted by group, then text; an item's id is its index. Filled when the menu first opens.
-	LocalVector<MenuItem> menu_items;
+	// The "Add Operator" menu (its popup is a child of the graph), filled when it first opens.
+	VFXOperatorMenu *add_menu = nullptr;
 	MenuRequest menu_request;
 
 	// The input whose link was grabbed at its port: unlinked when the drag ends, unless it lands
@@ -221,9 +203,8 @@ private:
 	void _remove_operators(const LocalVector<Removal> &p_removals);
 
 	// The "Add Operator" menu.
-	void _fill_menu();
 	void _popup_menu(const Vector2 &p_local_position);
-	void _menu_id_pressed(int p_id);
+	void _operator_chosen(const StringName &p_class, int p_operation);
 
 public:
 	static Color get_port_color(VFXOperator::PortType p_type);
@@ -310,4 +291,6 @@ public:
 	void follow_column(int p_column, const Vector2 &p_delta);
 	// The operator to select after a rebuild, if its node exists.
 	bool take_select_after_rebuild(int &r_column, int &r_operator);
+
+	~VFXGraphOperators();
 };

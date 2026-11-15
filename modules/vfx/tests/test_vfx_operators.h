@@ -43,12 +43,14 @@
 #include "../editor/vfx_binding_inspector.h"
 #include "../editor/vfx_graph.h"
 #include "../editor/vfx_graph_operators.h"
+#include "../editor/vfx_operator_menu.h"
 #include "../editor/vfx_parameter_panel.h"
 
 #include "scene/gui/button.h"
 #include "scene/gui/graph_node.h"
 #include "scene/gui/label.h"
 #include "scene/gui/popup_menu.h"
+#include "scene/scene_string_names.h"
 #endif
 
 namespace TestVFXOperators {
@@ -3047,8 +3049,9 @@ TEST_CASE("[VFX] Operators: one conversion rule") {
 	CHECK_FALSE(VFXOperator::can_convert(VFXOperator::PORT_VECTOR3, VFXOperator::PORT_COLOR));
 }
 
-TEST_CASE("[VFX] Operators: every operator has a menu category") {
-	const HashMap<String, String> expected = {
+// The menu category of each operator class of the module.
+static HashMap<String, String> get_expected_categories() {
+	return {
 		{ "VFXOperatorConstant", "Inputs" },
 		{ "VFXOperatorParameter", "Inputs" },
 		{ "VFXOperatorAttribute", "Inputs" },
@@ -3068,6 +3071,10 @@ TEST_CASE("[VFX] Operators: every operator has a menu category") {
 		{ "VFXOperatorSampleGradient", "Sampling" },
 		{ "VFXOperatorNoise", "Sampling" },
 	};
+}
+
+TEST_CASE("[VFX] Operators: every operator has a menu category") {
+	const HashMap<String, String> expected = get_expected_categories();
 
 	LocalVector<StringName> inheriters;
 	ClassDB::get_inheriters_from_class("VFXOperator", inheriters);
@@ -3295,7 +3302,7 @@ TEST_CASE("[SceneTree][VFX] Operators: the graph refuses the connections the com
 
 	SUBCASE("Operator classes and the Add Operator menu") {
 		const PackedStringArray classes = graph->get_operator_classes();
-		// Operator classes registered by other tests (RoundTripOperator) go under Math.
+		// Operator classes registered by other tests (RoundTripOperator) are under "Other".
 		int test_classes = 0;
 		for (const String &class_name : classes) {
 			test_classes += class_name.begins_with("VFXOperator") ? 0 : 1;
@@ -3308,14 +3315,14 @@ TEST_CASE("[SceneTree][VFX] Operators: the graph refuses the connections the com
 			CAPTURE(name);
 			CHECK(classes.has(name));
 		}
-		// By the name a new one shows: "Add" (Binary) first, "Time" last.
-		CHECK(classes[0] == "VFXOperatorBinary");
-		CHECK(classes[classes.size() - 1] == "VFXOperatorTime");
+		// By the name a new one shows: "Add" (Binary) before "Time" (other tests' classes may
+		// come anywhere around them).
+		CHECK(classes.find("VFXOperatorBinary") < classes.find("VFXOperatorTime"));
 
 		PopupMenu *menu = graph->get_add_operator_menu();
 		REQUIRE(menu);
 		const char *groups[] = { "Inputs", "Math", "Vector", "Sampling" };
-		const int counts[] = { 6, 9 + 15 + 4 + test_classes, 5 + 2, 3 };
+		const int counts[] = { 6, 9 + 15 + 4, 5 + 2, 3 };
 		int item = 0;
 		for (int g = 0; g < 4; g++) {
 			// A title, then the groups.
@@ -3351,6 +3358,76 @@ TEST_CASE("[SceneTree][VFX] Operators: the graph refuses the connections the com
 
 	SceneTree::get_singleton()->get_root()->remove_child(graph);
 	memdelete(graph);
+}
+
+TEST_CASE("[SceneTree][VFX] Operators: the add menu groups by category") {
+	const HashMap<String, String> expected = get_expected_categories();
+	VFXOperatorMenu *menu = memnew(VFXOperatorMenu);
+	menu->fill();
+	PopupMenu *popup = menu->get_popup();
+	VFX_REQUIRE(popup);
+
+	// The submenus, in the order of the items.
+	PackedStringArray titles;
+	LocalVector<PopupMenu *> submenus;
+	for (int i = 0; i < popup->get_item_count(); i++) {
+		if (popup->get_item_submenu_node(i)) {
+			titles.push_back(popup->get_item_text(i));
+			submenus.push_back(popup->get_item_submenu_node(i));
+		}
+	}
+	CAPTURE(String(", ").join(titles));
+	// Classes of other tests (a category of their own) may come after the four.
+	VFX_REQUIRE(titles.size() >= 4);
+	const char *groups[] = { "Inputs", "Math", "Vector", "Sampling" };
+	for (int g = 0; g < 4; g++) {
+		CAPTURE(groups[g]);
+		CHECK(titles[g] == groups[g]);
+		// Every item is an operator of the category, named as the operator names itself ...
+		HashSet<String> listed;
+		for (int i = 0; i < submenus[g]->get_item_count(); i++) {
+			const int id = submenus[g]->get_item_id(i);
+			const String class_name = menu->get_item_class(id);
+			INFO(class_name);
+			const String *mapped = expected.getptr(class_name);
+			CHECK_MESSAGE(mapped != nullptr, "The class is not in the expected mapping.");
+			if (mapped) {
+				CHECK(*mapped == groups[g]);
+			}
+			const Ref<VFXOperator> op = VFXGraphOperators::instantiate_operator(class_name, menu->get_item_operation(id));
+			VFX_REQUIRE(op.is_valid());
+			CHECK(submenus[g]->get_item_text(i) == op->get_operator_name());
+			listed.insert(class_name);
+		}
+		// ... and every operator of the category is there.
+		for (const KeyValue<String, String> &entry : expected) {
+			if (entry.value == groups[g]) {
+				INFO(entry.key);
+				CHECK(listed.has(entry.key));
+			}
+		}
+	}
+
+	// Choosing an item reports its class, and its operation where the class has them.
+	int multiply = -1;
+	for (int i = 0; i < submenus[1]->get_item_count(); i++) {
+		if (submenus[1]->get_item_text(i) == "Multiply") {
+			multiply = submenus[1]->get_item_id(i);
+		}
+	}
+	VFX_REQUIRE(multiply >= 0);
+	SIGNAL_WATCH(menu, "operator_chosen");
+	submenus[1]->emit_signal(SceneStringName(id_pressed), multiply);
+	Array chosen;
+	chosen.push_back(StringName("VFXOperatorBinary"));
+	chosen.push_back(int(VFXOperatorBinary::OPERATION_MULTIPLY));
+	Array emissions;
+	emissions.push_back(chosen);
+	SIGNAL_CHECK("operator_chosen", emissions);
+	SIGNAL_UNWATCH(menu, "operator_chosen");
+
+	memdelete(popup);
+	memdelete(menu);
 }
 
 TEST_CASE("[VFX] Operators: a copied emitter moves the placed operators with its column") {

@@ -47,6 +47,7 @@
 #include "editor/vfx_editor_plugin.h"
 #include "editor/vfx_graph.h"
 #include "editor/vfx_graph_operators.h"
+#include "editor/vfx_operator_menu.h"
 #include "editor/vfx_parameter_panel.h"
 #include "editor/vfx_preview.h"
 #endif
@@ -58,6 +59,7 @@ void initialize_vfx_module(ModuleInitializationLevel p_level) {
 	if (p_level == MODULE_INITIALIZATION_LEVEL_EDITOR) {
 		GDREGISTER_INTERNAL_CLASS(VFXGraph);
 		GDREGISTER_INTERNAL_CLASS(VFXGraphOperators);
+		GDREGISTER_INTERNAL_CLASS(VFXOperatorMenu);
 		GDREGISTER_INTERNAL_CLASS(VFXParameterDefaults);
 		GDREGISTER_INTERNAL_CLASS(VFXParameterPanel);
 		GDREGISTER_INTERNAL_CLASS(VFXBindingProperty);

@@ -31,6 +31,7 @@
 #include "vfx_graph_operators.h"
 
 #include "vfx_graph.h"
+#include "vfx_operator_menu.h"
 
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
@@ -46,11 +47,6 @@
 namespace {
 
 const char *POSITION_META = "_vfx_graph_position";
-
-// The submenu of each operator class of the module; any other class goes under Math.
-const char *const INPUT_CLASSES[] = { "VFXOperatorConstant", "VFXOperatorParameter", "VFXOperatorAttribute", "VFXOperatorCollision", "VFXOperatorTime", "VFXOperatorRandom" };
-const char *const VECTOR_CLASSES[] = { "VFXOperatorVector", "VFXOperatorCompose", "VFXOperatorSplit" };
-const char *const SAMPLING_CLASSES[] = { "VFXOperatorSampleCurve", "VFXOperatorSampleGradient", "VFXOperatorNoise" };
 
 // Unscaled sizes of the layout.
 constexpr float OPERATOR_MIN_WIDTH = 140.0;
@@ -164,17 +160,10 @@ String VFXGraphOperators::_get_input_text(const Ref<VFXOperator> &p_operator, co
 void VFXGraphOperators::setup(VFXGraph *p_graph) {
 	graph = p_graph;
 
-	// "Add Operator", with a submenu per group; filled when it first opens.
-	menu = memnew(PopupMenu);
-	menu->set_name("AddOperatorMenu");
-	menu->add_separator(TTR("Add Operator"));
-	const String group_names[MENU_MAX] = { TTR("Inputs"), TTR("Math"), TTR("Vector"), TTR("Sampling") };
-	for (int i = 0; i < MENU_MAX; i++) {
-		submenus[i] = memnew(PopupMenu);
-		submenus[i]->connect(SceneStringName(id_pressed), callable_mp(this, &VFXGraphOperators::_menu_id_pressed));
-		menu->add_submenu_node_item(group_names[i], submenus[i]);
-	}
-	graph->add_child(menu);
+	// "Add Operator"; filled when it first opens.
+	add_menu = memnew(VFXOperatorMenu);
+	add_menu->connect(SNAME("operator_chosen"), callable_mp(this, &VFXGraphOperators::_operator_chosen));
+	graph->add_child(add_menu->get_popup());
 }
 
 void VFXGraphOperators::add_block_input_rows(GraphNode *p_node, int p_column, VFXBlock::Stage p_stage, int p_block_index, bool p_expanded) {
@@ -1314,76 +1303,12 @@ void VFXGraphOperators::delete_nodes(const TypedArray<StringName> &p_nodes) {
 
 // The "Add Operator" menu.
 
-void VFXGraphOperators::_fill_menu() {
-	if (!menu_items.is_empty()) {
-		return;
-	}
-	const auto get_group = [](const StringName &p_class) {
-		for (const char *name : INPUT_CLASSES) {
-			if (p_class == StringName(name)) {
-				return MENU_INPUTS;
-			}
-		}
-		for (const char *name : VECTOR_CLASSES) {
-			if (p_class == StringName(name)) {
-				return MENU_VECTOR;
-			}
-		}
-		for (const char *name : SAMPLING_CLASSES) {
-			if (p_class == StringName(name)) {
-				return MENU_SAMPLING;
-			}
-		}
-		return MENU_MATH;
-	};
-	for (const String &class_name : get_operator_classes()) {
-		const Ref<VFXOperator> op = instantiate_operator(class_name);
-		// An operator with an `operation` setting gets an item per operation.
-		List<PropertyInfo> properties;
-		op->get_property_list(&properties);
-		String operations;
-		for (const PropertyInfo &property : properties) {
-			if (property.name == "operation" && property.type == Variant::INT && property.hint == PROPERTY_HINT_ENUM) {
-				operations = property.hint_string;
-			}
-		}
-		MenuItem item;
-		item.class_name = class_name;
-		item.group = get_group(class_name);
-		if (operations.is_empty()) {
-			item.text = op->get_operator_name();
-			menu_items.push_back(item);
-			continue;
-		}
-		const Vector<String> names = operations.split(",");
-		for (int i = 0; i < names.size(); i++) {
-			// "Name" or "Name:value".
-			const int colon = names[i].find_char(':');
-			item.operation = colon == -1 ? i : names[i].substr(colon + 1).to_int();
-			const Ref<VFXOperator> variant = instantiate_operator(class_name, item.operation);
-			item.text = variant->get_operator_name();
-			menu_items.push_back(item);
-		}
-	}
-	struct ItemSort {
-		bool operator()(const MenuItem &p_a, const MenuItem &p_b) const {
-			if (p_a.group != p_b.group) {
-				return p_a.group < p_b.group;
-			}
-			return p_a.text.naturalnocasecmp_to(p_b.text) < 0;
-		}
-	};
-	menu_items.sort_custom<ItemSort>();
-	for (uint32_t i = 0; i < menu_items.size(); i++) {
-		submenus[menu_items[i].group]->add_item(menu_items[i].text, i);
-	}
-}
-
 void VFXGraphOperators::_popup_menu(const Vector2 &p_local_position) {
-	_fill_menu();
-	menu->set_position(graph->get_screen_position() + p_local_position);
-	menu->reset_size();
-	menu->popup();
+	add_menu->fill();
+	PopupMenu *popup = add_menu->get_popup();
+	popup->set_position(graph->get_screen_position() + p_local_position);
+	popup->reset_size();
+	popup->popup();
 }
 
 void VFXGraphOperators::popup_add_menu(const Vector2 &p_local_position) {
@@ -1443,20 +1368,18 @@ void VFXGraphOperators::popup_add_menu_to_input(const StringName &p_node, int p_
 }
 
 PopupMenu *VFXGraphOperators::get_add_menu() {
-	_fill_menu();
-	return menu;
+	add_menu->fill();
+	return add_menu->get_popup();
 }
 
-void VFXGraphOperators::_menu_id_pressed(int p_id) {
-	ERR_FAIL_UNSIGNED_INDEX(uint32_t(p_id), menu_items.size());
+void VFXGraphOperators::_operator_chosen(const StringName &p_class, int p_operation) {
 	const MenuRequest request = menu_request;
 	const int column = _find_column(request.emitter);
 	if (column < 0) {
 		return; // The emitter is gone.
 	}
 	const Ref<VFXEmitter> emitter = graph->system->get_emitter(column);
-	const MenuItem &item = menu_items[p_id];
-	const Ref<VFXOperator> op = instantiate_operator(item.class_name, item.operation);
+	const Ref<VFXOperator> op = instantiate_operator(p_class, p_operation);
 	ERR_FAIL_COND(op.is_null());
 	op->set_meta(POSITION_META, request.position);
 
@@ -1487,16 +1410,29 @@ void VFXGraphOperators::_menu_id_pressed(int p_id) {
 		VFXOperator::PortType type = VFXOperator::PORT_FLOAT;
 		if (_get_input_type(request.input, type)) {
 			match_type(type);
-			// Its first output that can feed the input.
+			// Its first output of the input's own type, else its first output that can feed it.
 			LocalVector<VFXOperator::Port> outputs;
 			op->get_output_ports(outputs);
+			const VFXOperator::Port *feeding = nullptr;
 			for (const VFXOperator::Port &output : outputs) {
-				if (VFXOperator::can_convert(output.type, type)) {
-					_add_operator(column, op, &request.input, output.name);
-					return;
+				if (output.type == type) {
+					feeding = &output;
+					break;
 				}
+				if (!feeding && VFXOperator::can_convert(output.type, type)) {
+					feeding = &output;
+				}
+			}
+			if (feeding) {
+				_add_operator(column, op, &request.input, feeding->name);
+				return;
 			}
 		}
 	}
 	_add_operator(column, op, nullptr, StringName());
+}
+
+VFXGraphOperators::~VFXGraphOperators() {
+	// The popup belongs to the graph, which frees it.
+	memdelete(add_menu);
 }
