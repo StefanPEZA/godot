@@ -102,6 +102,9 @@ private:
 		ObjectID player; // The track's target.
 		ObjectID clip; // A SequenceAudioClip.
 		double local_time = 0.0;
+		// How fast the clip's sequence runs against the player's time: the product of the
+		// speeds of the enclosing sub-sequence clips.
+		double rate = 1.0;
 	};
 
 	// An audio player this player has started a stream on since the last restore.
@@ -113,6 +116,12 @@ private:
 		Ref<AudioStream> original_stream;
 		Ref<AudioStream> assigned_stream;
 		float original_volume_db = 0.0f;
+		float original_pitch_scale = 1.0f;
+		// The `pitch_scale` last set by this player (starts as the original), so it is only set
+		// when the playback rate changes.
+		double pitch_scale = 1.0;
+		// Paused because the playback rate is 0 (`pitch_scale` cannot be).
+		bool rate_paused = false;
 		bool seen = false; // Driven by a track during the current evaluation.
 	};
 
@@ -196,9 +205,11 @@ private:
 	ObjectID cut_candidate;
 	int cut_candidate_depth = 0;
 	ObjectID previous_camera_2d;
+	ObjectID last_camera_2d; // The last Camera2D made current, for a restore with no previous one.
 	bool saved_camera_2d = false;
 #ifndef _3D_DISABLED
 	ObjectID previous_camera_3d;
+	bool previous_camera_3d_was_current = false; // Its own `current` flag (see CameraFlag).
 	bool saved_camera_3d = false;
 	LocalVector<CameraFlag> cut_camera_flags;
 #endif // _3D_DISABLED
@@ -224,9 +235,10 @@ private:
 	// Resolves every track's paths against the root node into `bindings`, creates, reuses or
 	// frees the internal mixers (one per distinct source), tells each which animations it
 	// must mirror, and watches every reachable sequence. Allocates; runs only when dirty.
-	// Then, while playing, suspends any new source mixer, and prints the warnings that are new
-	// since the previous bind (updating the configuration warnings). Those last steps can run
-	// user code (signals, notifications): callers re-check `generation` afterwards.
+	// Then prints the warnings that are new since the previous bind (updating the configuration
+	// warnings), restores the suspended source mixers no track uses any more, and, while
+	// playing, suspends any new one. Those last steps can run user code (signals,
+	// notifications): callers re-check `generation` afterwards.
 	void _rebind();
 	void _bind_sequence(const Ref<Sequence> &p_sequence, Node *p_root, HashSet<ObjectID> &r_visited, HashMap<ObjectID, ObjectID> &r_old_mixers, HashMap<ObjectID, Vector<StringName>> &r_used);
 	SequenceMixer *_get_mixer(AnimationMixer *p_source, HashMap<ObjectID, ObjectID> &r_old_mixers);
@@ -253,8 +265,9 @@ private:
 	// true time clamped to the clip end, so they land exactly on their last frame.
 	// Pushes the animation instances into the mixers, records the shallowest active camera cut
 	// (`cut_candidate`) and the active audio clips (`pending_audio`); the caller applies them
-	// in that order once the whole tree is walked. Does not allocate and runs no user code.
-	void _evaluate_sequence(const Ref<Sequence> &p_sequence, double p_prev, double p_time, bool p_seeked, int p_depth, double p_lookup_limit);
+	// in that order once the whole tree is walked. `p_rate` is the product of the speeds of the
+	// enclosing sub-sequence clips (1 at the top level). Does not allocate and runs no user code.
+	void _evaluate_sequence(const Ref<Sequence> &p_sequence, double p_prev, double p_time, bool p_seeked, int p_depth, double p_lookup_limit, double p_rate);
 	// Pushes the active clips of one animation track. In continuous playback, a clip left
 	// during the step with no clip of the track active now is pushed once at its end, so a
 	// frame that jumps past the end still applies the final pose and the keys up to the end.
@@ -278,11 +291,16 @@ private:
 	bool _make_camera_current(Node *p_camera);
 	// Starts, re-seeks and stops the audio players for `pending_audio`. A stream starts only
 	// while playing, and in the editor never on a seek (a seek there stops it instead). During
-	// continuous playback a stream is re-seeked only when it drifts more than 50 ms. Players
-	// no track drove in this evaluation are stopped. Returns false if user code took over or
-	// freed the player.
+	// continuous playback a stream is re-seeked only when it drifts more than 50 ms. A stream
+	// plays at the rate its sequence time runs (see _get_audio_rate()) through `pitch_scale`,
+	// so it does not drift at other speeds; a rate of 0 pauses it. Players no track drove in
+	// this evaluation are stopped. Returns false if user code took over or freed the player.
 	bool _apply_audio(bool p_seeked, ObjectID p_self, uint64_t p_evaluation);
 	int _find_voice(ObjectID p_player) const;
+	// How fast sequence time runs against real time for a clip at sub-sequence rate `p_rate`:
+	// `speed_scale * p_rate`, times the engine's time scale unless the callback is manual (the
+	// process delta is already scaled by it; a manual caller's delta is taken as real time).
+	double _get_audio_rate(double p_rate) const;
 
 	// Appends the event keys whose top-level time lies in `(p_from, p_to]` (and inside the
 	// mapping's window) to `pending_events`, recursing into every sub-sequence clip that
@@ -333,10 +351,11 @@ public:
 	virtual PackedStringArray get_configuration_warnings() const override;
 
 	// Undoes the scene changes playback made outside animated properties: makes the camera
-	// that was current before the first cut current again (Camera3D cut cameras also get
-	// their own `current` flag back), stops the streams this player started and gives those
-	// audio players back their previous stream and volume (unless something else replaced the
-	// stream meanwhile), and restores the `active` flag of the suspended source mixers. Then the
+	// that was current before the first cut current again (or, if none was, releases the cut
+	// camera; Camera3D cameras also get their own `current` flag back), stops the streams this
+	// player started and gives those audio players back their previous stream, volume and pitch
+	// (unless something else replaced the stream meanwhile), and restores the `active` flag of
+	// the suspended source mixers. Then the
 	// next cut is made afresh (and remembers the camera again). Does not change the transport
 	// or animated property values. Called by stop(), at the end of playback, and on leaving the
 	// tree; the editor dock calls it when preview ends without stopping (not exposed to

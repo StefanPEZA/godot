@@ -49,6 +49,10 @@
 #include "servers/audio/audio_driver.h"
 #include "servers/audio/audio_driver_dummy.h"
 #include "servers/audio/audio_server.h"
+
+#ifndef _3D_DISABLED
+#include "scene/3d/camera_3d.h"
+#endif // _3D_DISABLED
 #include "tests/signal_watcher.h"
 #include "tests/test_macros.h"
 
@@ -1475,25 +1479,43 @@ TEST_CASE("[SceneTree][Sequencer] A child clip ending with its trimming sub-sequ
 // The test runner creates an audio server only for "[Audio]" tests that are not "[SceneTree]"
 // tests; audio players need one. Uses the dummy driver; the runner frees the server after the
 // test. With `p_manual_mix`, the driver has no mixing thread: playback positions move only
-// when the test mixes, and the test must call _finish_manual_audio() at its end.
-static void _start_audio_server(bool p_manual_mix) {
-	REQUIRE(AudioServer::get_singleton() == nullptr);
-	AudioDriverDummy::get_dummy_singleton()->set_use_threads(!p_manual_mix);
-	AudioDriverManager::initialize(AudioDriverManager::get_driver_count() - 1); // The dummy driver.
-	AudioServer *server = memnew(AudioServer);
-	server->init();
-}
+// when the test calls mix(). The destructor (also run when a check aborts the test) mixes once
+// so stopped playbacks leave the server's list, frees them (the runner never runs a frame,
+// which would), and gives the driver its mixing thread back for later tests. A test case whose
+// subcases each run its body reuses the server of the first run (freed after the last one).
+struct SequencerAudioServer {
+	bool manual_mix = false;
 
-// Mixes once so the stopped playbacks leave the server's list, frees them (the runner never
-// runs a frame, which would), and gives the driver its mixing thread back for later tests.
-static void _finish_manual_audio() {
-	AudioDriverDummy *driver = AudioDriverDummy::get_dummy_singleton();
-	Vector<int32_t> buffer;
-	buffer.resize(256 * driver->get_channels());
-	driver->mix_audio(256, buffer.ptrw());
-	AudioServer::get_singleton()->update();
-	driver->set_use_threads(true);
-}
+	explicit SequencerAudioServer(bool p_manual_mix) {
+		manual_mix = p_manual_mix;
+		AudioDriverDummy::get_dummy_singleton()->set_use_threads(!p_manual_mix);
+		if (AudioServer::get_singleton()) {
+			return;
+		}
+		AudioDriverManager::initialize(AudioDriverManager::get_driver_count() - 1); // The dummy driver.
+		AudioServer *server = memnew(AudioServer);
+		server->init();
+	}
+
+	int get_mix_rate() const {
+		return AudioDriverDummy::get_dummy_singleton()->get_mix_rate();
+	}
+
+	void mix(int p_frames) {
+		AudioDriverDummy *driver = AudioDriverDummy::get_dummy_singleton();
+		Vector<int32_t> buffer;
+		buffer.resize(p_frames * driver->get_channels());
+		driver->mix_audio(p_frames, buffer.ptrw());
+	}
+
+	~SequencerAudioServer() {
+		if (manual_mix && AudioServer::get_singleton()) {
+			mix(256);
+			AudioServer::get_singleton()->update();
+		}
+		AudioDriverDummy::get_dummy_singleton()->set_use_threads(true);
+	}
+};
 
 static Camera2D *_make_camera_2d(const String &p_name) {
 	Camera2D *camera = memnew(Camera2D);
@@ -1564,6 +1586,18 @@ TEST_CASE("[SceneTree][Sequencer] Camera cuts") {
 	player->advance(5.0);
 	CHECK_FALSE(player->is_playing());
 	CHECK(cam_prev->is_current());
+
+	// Leaving the tree mid-playback restores too.
+	player->play();
+	CHECK(cam_a->is_current());
+	SceneTree::get_singleton()->get_root()->remove_child(player);
+	CHECK(cam_prev->is_current());
+	CHECK(player->is_playing());
+	SceneTree::get_singleton()->get_root()->add_child(player);
+	player->advance(0.1); // Re-entering cuts again.
+	CHECK(cam_a->is_current());
+	player->stop();
+	SIGNAL_DISCARD("cut_changed");
 
 	SIGNAL_UNWATCH(player, "cut_changed");
 	memdelete(player);
@@ -1645,6 +1679,15 @@ TEST_CASE("[SceneTree][Sequencer] Source mixer is suspended and restored") {
 	sequence->add_track(_make_animation_track(NodePath("ap2"), "a", 1.0, 1.0));
 	player->advance(0.1);
 	CHECK_FALSE(ap2->is_active());
+	// A source no track uses any more is restored at the rebind, while still playing.
+	sequence->remove_track(sequence->get_track_count() - 1);
+	player->advance(0.1);
+	CHECK(player->is_playing());
+	CHECK(ap2->is_active());
+	CHECK_FALSE(ap->is_active());
+	sequence->add_track(_make_animation_track(NodePath("ap2"), "a", 1.0, 1.0));
+	player->advance(0.1);
+	CHECK_FALSE(ap2->is_active());
 	player->advance(10.0);
 	CHECK_FALSE(player->is_playing());
 	CHECK(ap->is_active());
@@ -1692,6 +1735,9 @@ TEST_CASE("[SceneTree][Sequencer] Missing or freed targets are skipped") {
 		Ref<SequenceCameraCutTrack> cuts;
 		cuts.instantiate();
 		cuts->add_clip(_make_cut_clip(NodePath("target"), 0.0, 1.0)); // Not a camera.
+		Camera2D *disabled = _make_camera_2d("disabled");
+		disabled->set_enabled(false);
+		cuts->add_clip(_make_cut_clip(NodePath("disabled"), 1.0, 1.0)); // Cannot be current.
 		sequence->add_track(cuts);
 		Ref<SequenceAudioTrack> audio;
 		audio.instantiate();
@@ -1712,16 +1758,19 @@ TEST_CASE("[SceneTree][Sequencer] Missing or freed targets are skipped") {
 
 		SequencePlayer *player = _make_player(sequence);
 		root->add_child(player);
-		CHECK(player->get_configuration_warnings().size() == 5);
+		CHECK(player->get_configuration_warnings().size() == 6);
 		ERR_PRINT_OFF;
 		player->seek(0.5); // Skips what does not resolve.
+		player->seek(1.5); // Skips the disabled camera.
 		ERR_PRINT_ON;
-		CHECK(player->get_configuration_warnings().size() == 5);
+		CHECK_FALSE(disabled->is_current());
+		CHECK(player->get_configuration_warnings().size() == 6);
 		memdelete(player);
+		memdelete(disabled);
 	}
 
 	SUBCASE("Freed while playing") {
-		_start_audio_server(false);
+		SequencerAudioServer audio_server(false);
 		Camera2D *camera = _make_camera_2d("camera");
 		AudioStreamPlayer *audio_player = memnew(AudioStreamPlayer);
 		audio_player->set_name("audio");
@@ -1800,7 +1849,7 @@ static Ref<AudioStreamWAV> _make_silence(double p_seconds) {
 }
 
 TEST_CASE("[SceneTree][Sequencer] Audio clips start, follow and stop") {
-	_start_audio_server(true); // Nothing mixes: a stream's position moves only when re-seeked.
+	SequencerAudioServer audio_server(true); // Nothing mixes: a stream's position moves only when re-seeked.
 	Window *root = SceneTree::get_singleton()->get_root();
 
 	Ref<AudioStreamWAV> original = _make_silence(0.5);
@@ -1903,7 +1952,129 @@ TEST_CASE("[SceneTree][Sequencer] Audio clips start, follow and stop") {
 
 	memdelete(player);
 	memdelete(audio_player);
-	_finish_manual_audio();
 }
+
+TEST_CASE("[SceneTree][Sequencer] Audio follows the playback rate") {
+	SequencerAudioServer audio_server(true);
+	Window *root = SceneTree::get_singleton()->get_root();
+
+	AudioStreamPlayer *audio_player = memnew(AudioStreamPlayer);
+	audio_player->set_name("audio");
+	audio_player->set_pitch_scale(1.25);
+	root->add_child(audio_player);
+
+	Ref<SequenceAudioTrack> track;
+	track.instantiate();
+	track->set_player(NodePath("audio"));
+	Ref<SequenceAudioClip> clip;
+	clip.instantiate();
+	clip->set_stream(_make_silence(4.0));
+	clip->set_duration(3.0);
+	track->add_clip(clip);
+
+	SUBCASE("speed_scale") {
+		Ref<Sequence> sequence = _make_sequence(4.0);
+		sequence->add_track(track);
+		SequencePlayer *player = _make_player(sequence);
+		root->add_child(player);
+		player->set_speed_scale(0.5);
+
+		player->play(0.0);
+		REQUIRE(audio_player->is_playing());
+		CHECK(audio_player->get_pitch_scale() == doctest::Approx(0.5));
+		const Ref<AudioStreamPlayback> playback = audio_player->get_stream_playback();
+
+		// One second of real time in 20 ms frames: the stream plays at half speed like the
+		// sequence, so it never drifts and is never restarted.
+		const int frames = audio_server.get_mix_rate() / 50;
+		for (int i = 0; i < 50; i++) {
+			audio_server.mix(frames);
+			player->advance(double(frames) / audio_server.get_mix_rate());
+		}
+		CHECK(player->get_current_time() == doctest::Approx(0.5));
+		CHECK(audio_player->get_stream_playback() == playback);
+		CHECK(Math::abs(audio_player->get_playback_position() - 0.5) < 0.01);
+
+		// A rate of 0 pauses the stream; a positive rate resumes it at the new pitch.
+		player->set_speed_scale(0.0);
+		player->advance(0.02);
+		CHECK(audio_player->get_stream_paused());
+		player->set_speed_scale(2.0);
+		player->advance(0.02);
+		CHECK_FALSE(audio_player->get_stream_paused());
+		CHECK(audio_player->get_pitch_scale() == doctest::Approx(2.0));
+		CHECK(audio_player->get_stream_playback() == playback);
+
+		player->stop();
+		CHECK(audio_player->get_pitch_scale() == doctest::Approx(1.25));
+		memdelete(player);
+	}
+
+	SUBCASE("Sub-sequence clip speed") {
+		Ref<Sequence> child = _make_sequence(4.0);
+		child->add_track(track);
+		Ref<SequenceSubSequenceTrack> sub_track;
+		sub_track.instantiate();
+		Ref<SequenceSubSequenceClip> sub_clip;
+		sub_clip.instantiate();
+		sub_clip->set_sequence(child);
+		sub_clip->set_duration(4.0);
+		sub_clip->set_speed(0.5);
+		sub_track->add_clip(sub_clip);
+		Ref<Sequence> parent = _make_sequence(4.0);
+		parent->add_track(sub_track);
+		SequencePlayer *player = _make_player(parent);
+		root->add_child(player);
+		player->set_speed_scale(0.5);
+
+		player->play(0.0);
+		REQUIRE(audio_player->is_playing());
+		CHECK(audio_player->get_pitch_scale() == doctest::Approx(0.25));
+		player->stop();
+		CHECK(audio_player->get_pitch_scale() == doctest::Approx(1.25));
+		memdelete(player);
+	}
+
+	memdelete(audio_player);
+}
+
+#ifndef _3D_DISABLED
+TEST_CASE("[SceneTree][Sequencer] A Camera3D cut is undone, including when no camera was current") {
+	Window *root = SceneTree::get_singleton()->get_root();
+
+	Camera3D *camera = memnew(Camera3D);
+	camera->set_name("camera");
+	root->add_child(camera); // The first camera becomes current by itself.
+	camera->clear_current(false);
+	REQUIRE(root->get_camera_3d() == nullptr);
+
+	Ref<SequenceCameraCutTrack> cuts;
+	cuts.instantiate();
+	cuts->add_clip(_make_cut_clip(NodePath("camera"), 0.0, 1.0));
+	Ref<Sequence> sequence = _make_sequence(2.0);
+	sequence->add_track(cuts);
+	SequencePlayer *player = _make_player(sequence);
+	root->add_child(player);
+
+	player->play(0.0);
+	CHECK(root->get_camera_3d() == camera);
+	player->stop();
+	CHECK(root->get_camera_3d() == nullptr);
+
+	// With a previous camera: it is current again afterwards.
+	Camera3D *previous = memnew(Camera3D);
+	previous->set_name("previous");
+	root->add_child(previous);
+	previous->make_current();
+	player->play(0.0);
+	CHECK(root->get_camera_3d() == camera);
+	player->stop();
+	CHECK(root->get_camera_3d() == previous);
+
+	memdelete(player);
+	memdelete(previous);
+	memdelete(camera);
+}
+#endif // _3D_DISABLED
 
 } // namespace TestSequencer
