@@ -32,6 +32,7 @@
 
 #include "../vfx_system.h"
 
+#include "core/templates/local_vector.h"
 #include "editor/inspector/editor_inspector.h"
 
 class HBoxContainer;
@@ -125,6 +126,58 @@ public:
 	VFXBindingProperty();
 };
 
+// The Inspector property `parameter_name` of an operator that reads a system parameter (Parameter,
+// Sample Curve, Sample Gradient): a button showing the name ("None" if empty; a name that is not
+// a parameter, set by a script, is shown as is) whose menu lists "None" and the parameters of the
+// dock's system the operator can read, in the system's order, each with its type. Picking one is
+// one action, "Set VFX Operator Parameter", that sets `parameter_name` and, for the Parameter
+// operator, `parameter_type` to the parameter's type (so its output follows); "None" clears the
+// name. An operator outside the dock's system can only be set to "None".
+class VFXOperatorParameterProperty : public EditorProperty {
+	GDCLASS(VFXOperatorParameterProperty, EditorProperty);
+
+	MenuButton *menu_button = nullptr;
+	ObjectID vfx_editor; // The dock: it knows the system.
+	ObjectID op;
+
+	// The dock's system if the operator is part of it, else null.
+	Ref<VFXSystem> _get_system() const;
+	void _update_text();
+	void _menu_about_to_popup();
+	void _menu_id_pressed(int p_id);
+
+protected:
+	void _notification(int p_what);
+	static void _bind_methods();
+	virtual void _set_read_only(bool p_read_only) override;
+
+public:
+	// Whether the object is an operator that reads a system parameter named by `parameter_name`.
+	static bool has_parameter(const Object *p_object);
+	// Whether the operator can read a parameter of the type: the Parameter operator a Float, Int,
+	// Vector2, Vector3 or Color; Sample Curve a Curve; Sample Gradient a Gradient.
+	static bool can_read(const Object *p_operator, VFXSystem::ParameterType p_type);
+	// The indices of the system's parameters the operator can read, in the system's order.
+	static void get_readable_parameters(const Object *p_operator, const VFXSystem *p_system, LocalVector<int> &r_indices);
+	// What picking the parameter `p_parameter` of the system (empty: "None") changes on the
+	// operator: property name -> new value in `r_do`, -> current value in `r_undo`. Returns false
+	// if nothing changes, or (with an error) if the system has no such parameter the operator can
+	// read.
+	static bool get_pick_changes(const Object *p_operator, const VFXSystem *p_system, const StringName &p_parameter, Dictionary &r_do, Dictionary &r_undo);
+
+	virtual void update_property() override;
+	void setup(Object *p_operator, ObjectID p_vfx_editor);
+
+	// For scripted checks: the menu's items (filled as when it opens), and picking the item at
+	// `p_index` of them as a click does.
+	PackedStringArray get_menu_items();
+	void pick(int p_index);
+
+	VFXOperatorParameterProperty();
+};
+
+// Blocks: the bindable and linkable properties (VFXBindingProperty). Operators that read a
+// parameter: `parameter_name` (VFXOperatorParameterProperty).
 class VFXBlockInspectorPlugin : public EditorInspectorPlugin {
 	GDCLASS(VFXBlockInspectorPlugin, EditorInspectorPlugin);
 

@@ -40,6 +40,7 @@
 #include "core/templates/hashfuncs.h"
 
 #ifdef TOOLS_ENABLED
+#include "../editor/vfx_binding_inspector.h"
 #include "../editor/vfx_graph.h"
 #include "../editor/vfx_graph_operators.h"
 #include "../editor/vfx_parameter_panel.h"
@@ -3479,6 +3480,180 @@ TEST_CASE("[VFX] Operators: undoing a rename puts back what already named the ne
 	CHECK(curve->get_parameter_name() == StringName("power"));
 	CHECK(StringName(bound_to_gone->get_bindings()["amount"]) == StringName("power"));
 	CHECK(StringName(bound_to_speed->get_bindings()["amount"]) == StringName("speed"));
+}
+
+static bool is_indices(const LocalVector<int> &p_indices, const LocalVector<int> &p_expected) {
+	if (p_indices.size() != p_expected.size()) {
+		return false;
+	}
+	for (uint32_t i = 0; i < p_indices.size(); i++) {
+		if (p_indices[i] != p_expected[i]) {
+			return false;
+		}
+	}
+	return true;
+}
+
+TEST_CASE("[VFX] Operators: the parameter picker lists the parameters an operator can read") {
+	Ref<VFXSystem> system;
+	system.instantiate();
+	system->add_parameter("speed", VFXSystem::PARAM_FLOAT, 1.0);
+	system->add_parameter("count", VFXSystem::PARAM_INT, 2);
+	system->add_parameter("flag", VFXSystem::PARAM_BOOL, true);
+	system->add_parameter("dir", VFXSystem::PARAM_VECTOR3, Vector3(0, 1, 0));
+	system->add_parameter("fade", VFXSystem::PARAM_CURVE, make_curve());
+	system->add_parameter("tint", VFXSystem::PARAM_GRADIENT, make_gradient());
+	system->add_parameter("size", VFXSystem::PARAM_VECTOR2, Vector2(1, 1));
+	system->add_parameter("hue", VFXSystem::PARAM_COLOR, Color(1, 0, 0));
+	system->add_parameter("image", VFXSystem::PARAM_TEXTURE, Variant());
+
+	Ref<VFXOperatorParameter> parameter;
+	parameter.instantiate();
+	Ref<VFXOperatorSampleCurve> curve;
+	curve.instantiate();
+	Ref<VFXOperatorSampleGradient> gradient;
+	gradient.instantiate();
+	Ref<VFXOperatorConstant> constant;
+	constant.instantiate();
+
+	CHECK(VFXOperatorParameterProperty::has_parameter(parameter.ptr()));
+	CHECK(VFXOperatorParameterProperty::has_parameter(curve.ptr()));
+	CHECK(VFXOperatorParameterProperty::has_parameter(gradient.ptr()));
+	CHECK_FALSE(VFXOperatorParameterProperty::has_parameter(constant.ptr()));
+	CHECK_FALSE(VFXOperatorParameterProperty::has_parameter(nullptr));
+
+	// In the system's order.
+	LocalVector<int> readable;
+	VFXOperatorParameterProperty::get_readable_parameters(parameter.ptr(), system.ptr(), readable);
+	CHECK(is_indices(readable, { 0, 1, 3, 6, 7 }));
+	VFXOperatorParameterProperty::get_readable_parameters(curve.ptr(), system.ptr(), readable);
+	CHECK(is_indices(readable, { 4 }));
+	VFXOperatorParameterProperty::get_readable_parameters(gradient.ptr(), system.ptr(), readable);
+	CHECK(is_indices(readable, { 5 }));
+	VFXOperatorParameterProperty::get_readable_parameters(constant.ptr(), system.ptr(), readable);
+	CHECK(readable.is_empty());
+	// No system: none (the menu then has "None" only).
+	VFXOperatorParameterProperty::get_readable_parameters(parameter.ptr(), nullptr, readable);
+	CHECK(readable.is_empty());
+
+	// The types (the compiler refuses Bool, Texture, Curve and Gradient for the Parameter
+	// operator).
+	for (int type = VFXSystem::PARAM_FLOAT; type <= VFXSystem::PARAM_GRADIENT; type++) {
+		const bool expected = type == VFXSystem::PARAM_FLOAT || type == VFXSystem::PARAM_INT || type == VFXSystem::PARAM_VECTOR2 || type == VFXSystem::PARAM_VECTOR3 || type == VFXSystem::PARAM_COLOR;
+		CHECK(VFXOperatorParameterProperty::can_read(parameter.ptr(), VFXSystem::ParameterType(type)) == expected);
+		CHECK(VFXOperatorParameterProperty::can_read(curve.ptr(), VFXSystem::ParameterType(type)) == (type == VFXSystem::PARAM_CURVE));
+		CHECK(VFXOperatorParameterProperty::can_read(gradient.ptr(), VFXSystem::ParameterType(type)) == (type == VFXSystem::PARAM_GRADIENT));
+	}
+}
+
+// Applies what picking `p_parameter` changes as one action of `r_undo_redo`, as the picker's
+// "Set VFX Operator Parameter" does. Returns whether there was an action.
+static bool pick_operator_parameter(UndoRedo &r_undo_redo, const Ref<VFXOperator> &p_operator, const Ref<VFXSystem> &p_system, const StringName &p_parameter) {
+	Dictionary do_values;
+	Dictionary undo_values;
+	if (!VFXOperatorParameterProperty::get_pick_changes(p_operator.ptr(), p_system.ptr(), p_parameter, do_values, undo_values)) {
+		return false;
+	}
+	r_undo_redo.create_action("Set VFX Operator Parameter");
+	for (const KeyValue<Variant, Variant> &entry : do_values) {
+		r_undo_redo.add_do_property(p_operator.ptr(), entry.key, entry.value);
+		r_undo_redo.add_undo_property(p_operator.ptr(), entry.key, undo_values[entry.key]);
+	}
+	r_undo_redo.commit_action();
+	return true;
+}
+
+TEST_CASE("[VFX] Operators: picking a parameter sets its name and the Parameter operator's type") {
+	Ref<VFXSystem> system;
+	system.instantiate();
+	system->add_parameter("speed", VFXSystem::PARAM_FLOAT, 1.0);
+	system->add_parameter("count", VFXSystem::PARAM_INT, 2);
+	system->add_parameter("flag", VFXSystem::PARAM_BOOL, true);
+	system->add_parameter("dir", VFXSystem::PARAM_VECTOR3, Vector3(0, 1, 0));
+	system->add_parameter("fade", VFXSystem::PARAM_CURVE, make_curve());
+	Ref<VFXEmitter> emitter = make_emitter();
+	system->add_emitter(emitter);
+	// The Parameter operator feeds a Float input.
+	Ref<TestBlock> block = add_reading_block(emitter, VFXBlock::STAGE_UPDATE);
+	Ref<VFXOperatorParameter> op;
+	op.instantiate();
+	op->set_parameter_name("speed");
+	emitter->add_operator(op, 1);
+	block->link_property("amount", 1, "value");
+	CHECK(VFXCompiler::compile(system, 0).errors.is_empty());
+
+	Dictionary do_values;
+	Dictionary undo_values;
+	// The current one: nothing to do.
+	CHECK_FALSE(VFXOperatorParameterProperty::get_pick_changes(op.ptr(), system.ptr(), "speed", do_values, undo_values));
+	CHECK(do_values.is_empty());
+	// Not a parameter the operator can read, or not in the system: refused.
+	ERR_PRINT_OFF;
+	CHECK_FALSE(VFXOperatorParameterProperty::get_pick_changes(op.ptr(), system.ptr(), "flag", do_values, undo_values));
+	CHECK_FALSE(VFXOperatorParameterProperty::get_pick_changes(op.ptr(), system.ptr(), "fade", do_values, undo_values));
+	CHECK_FALSE(VFXOperatorParameterProperty::get_pick_changes(op.ptr(), system.ptr(), "gone", do_values, undo_values));
+	CHECK_FALSE(VFXOperatorParameterProperty::get_pick_changes(op.ptr(), nullptr, "speed", do_values, undo_values));
+	ERR_PRINT_ON;
+
+	// Another Float: the name only.
+	system->add_parameter("pace", VFXSystem::PARAM_FLOAT, 3.0);
+	CHECK(VFXOperatorParameterProperty::get_pick_changes(op.ptr(), system.ptr(), "pace", do_values, undo_values));
+	CHECK(do_values.size() == 1);
+	CHECK(StringName(do_values["parameter_name"]) == StringName("pace"));
+	CHECK(StringName(undo_values["parameter_name"]) == StringName("speed"));
+
+	// A Vector3 on a Parameter operator linked to a Float input (review focus 3): the name and the
+	// type in one action; the output port follows, and the link that no longer fits is a type
+	// mismatch of the reader, not a crash.
+	UndoRedo undo_redo;
+	CHECK(pick_operator_parameter(undo_redo, op, system, "dir"));
+	CHECK(op->get_parameter_name() == StringName("dir"));
+	CHECK(op->get_parameter_type() == VFXSystem::PARAM_VECTOR3);
+	VFXOperator::Port port;
+	VFX_REQUIRE(op->find_output_port("value", port));
+	CHECK(port.type == VFXOperator::PORT_VECTOR3);
+	VFXCompileResult result = VFXCompiler::compile(system, 0);
+	VFX_REQUIRE(result.errors.size() == 1);
+	CHECK(result.errors[0].contains("expects a Float but Parameter.value is a Vector3"));
+	CHECK(undo_redo.get_history_count() == 1);
+
+	// One undo puts both back, and the error goes.
+	undo_redo.undo();
+	CHECK(op->get_parameter_name() == StringName("speed"));
+	CHECK(op->get_parameter_type() == VFXSystem::PARAM_FLOAT);
+	CHECK(VFXCompiler::compile(system, 0).errors.is_empty());
+	undo_redo.redo();
+	CHECK(op->get_parameter_type() == VFXSystem::PARAM_VECTOR3);
+	undo_redo.undo();
+
+	// An Int: the type follows too (it reads as a float).
+	CHECK(pick_operator_parameter(undo_redo, op, system, "count"));
+	CHECK(op->get_parameter_type() == VFXSystem::PARAM_INT);
+	CHECK(VFXCompiler::compile(system, 0).errors.is_empty());
+
+	// "None" clears the name and leaves the type.
+	CHECK(pick_operator_parameter(undo_redo, op, system, StringName()));
+	CHECK(op->get_parameter_name() == StringName());
+	CHECK(op->get_parameter_type() == VFXSystem::PARAM_INT);
+	// With no system too (an operator outside the dock's system).
+	CHECK_FALSE(VFXOperatorParameterProperty::get_pick_changes(op.ptr(), nullptr, StringName(), do_values, undo_values));
+	undo_redo.undo();
+	CHECK(VFXOperatorParameterProperty::get_pick_changes(op.ptr(), nullptr, StringName(), do_values, undo_values));
+
+	// A parameter that was retyped: picking it again retypes the operator only.
+	CHECK(system->set_parameter_type("count", VFXSystem::PARAM_VECTOR2) == OK);
+	CHECK(VFXOperatorParameterProperty::get_pick_changes(op.ptr(), system.ptr(), "count", do_values, undo_values));
+	CHECK(do_values.size() == 1);
+	CHECK(int(do_values["parameter_type"]) == VFXSystem::PARAM_VECTOR2);
+	CHECK(int(undo_values["parameter_type"]) == VFXSystem::PARAM_INT);
+
+	// Sample Curve: the name only.
+	Ref<VFXOperatorSampleCurve> curve;
+	curve.instantiate();
+	CHECK(VFXOperatorParameterProperty::get_pick_changes(curve.ptr(), system.ptr(), "fade", do_values, undo_values));
+	CHECK(do_values.size() == 1);
+	CHECK(StringName(do_values["parameter_name"]) == StringName("fade"));
+	CHECK(StringName(undo_values["parameter_name"]) == StringName());
 }
 
 #endif // TOOLS_ENABLED

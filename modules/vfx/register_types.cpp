@@ -61,6 +61,7 @@ void initialize_vfx_module(ModuleInitializationLevel p_level) {
 		GDREGISTER_INTERNAL_CLASS(VFXParameterDefaults);
 		GDREGISTER_INTERNAL_CLASS(VFXParameterPanel);
 		GDREGISTER_INTERNAL_CLASS(VFXBindingProperty);
+		GDREGISTER_INTERNAL_CLASS(VFXOperatorParameterProperty);
 		GDREGISTER_INTERNAL_CLASS(VFXBlockInspectorPlugin);
 		GDREGISTER_INTERNAL_CLASS(VFXPreview);
 		GDREGISTER_INTERNAL_CLASS(VFXEditor);
