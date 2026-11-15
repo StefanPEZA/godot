@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="SequenceClip" inherits="Resource" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		Abstract base class for a span of time on a [SequenceTrack].
+	</brief_description>
+	<description>
+		A clip is a span of time on a [SequenceTrack], defined by a [member start] and a [member duration], both in seconds. A clip covers the half-open range [code][lb]start, start + duration)[/code]: it is active at its start time and no longer active at its end time.
+		Every setter clamps invalid values and emits [signal Resource.changed] only when the value actually changes, so the owning track can restore its sorted order and the owning sequence can notify its player.
+		This class cannot be instantiated. Use one of its subclasses: [SequenceCameraCutClip], [SequenceAnimationClip], [SequenceAudioClip] or [SequenceSubSequenceClip].
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="get_end" qualifiers="const">
+			<return type="float" />
+			<description>
+				Returns the time in seconds at which the clip ends, which is [member start] plus [member duration]. The clip is not active at this time.
+			</description>
+		</method>
+	</methods>
+	<members>
+		<member name="duration" type="float" setter="set_duration" getter="get_duration" default="1.0">
+			The length of the clip in seconds. Values below [code]0.001[/code] are clamped to [code]0.001[/code].
+		</member>
+		<member name="start" type="float" setter="set_start" getter="get_start" default="0.0">
+			The time in seconds, on the sequence's timeline, at which the clip begins. Negative values are clamped to [code]0.0[/code].
+		</member>
+	</members>
+</class>

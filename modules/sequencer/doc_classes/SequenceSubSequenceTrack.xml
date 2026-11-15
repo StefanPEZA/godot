@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="SequenceSubSequenceTrack" inherits="SequenceTrack" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		A track that plays other sequences as clips.
+	</brief_description>
+	<description>
+		A track of [SequenceSubSequenceClip]s, each of which plays another [Sequence] inside this one. Clips of this track must not overlap.
+		A nested sequence is evaluated with the same [member SequencePlayer.root_node] as its parent, so its [NodePath]s resolve against the same node. At most 8 levels of sequences are evaluated, counting the player's own sequence as the first; deeper nested sequences are ignored. A [Sequence] that contains itself through its sub-sequence clips cannot be assigned to a [SequencePlayer].
+	</description>
+	<tutorials>
+	</tutorials>
+</class>

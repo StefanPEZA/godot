@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="SequenceCameraCutClip" inherits="SequenceClip" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		A clip that makes a camera the current one while it is active.
+	</brief_description>
+	<description>
+		A clip for a [SequenceCameraCutTrack]. While the clip is active, a [SequencePlayer] makes [member camera] the current camera and emits [signal SequencePlayer.cut_changed] when this changes the cut.
+	</description>
+	<tutorials>
+	</tutorials>
+	<members>
+		<member name="camera" type="NodePath" setter="set_camera" getter="get_camera" default="NodePath(&quot;&quot;)">
+			The path to the [Camera2D] or [Camera3D] to make current, relative to the [member SequencePlayer.root_node] of the player. If it does not resolve, is not a camera, or is a disabled [Camera2D], the clip is skipped and the [SequencePlayer] reports a configuration warning. Camera3D support is not available in builds with 3D disabled.
+		</member>
+	</members>
+</class>

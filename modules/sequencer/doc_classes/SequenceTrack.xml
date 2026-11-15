@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="SequenceTrack" inherits="Resource" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		Abstract base class for a lane of a [Sequence].
+	</brief_description>
+	<description>
+		A track is one lane of a [Sequence]. It holds a list of [SequenceClip]s that is always kept sorted by [member SequenceClip.start] (clips that start at the same time keep their insertion order). The order is restored whenever a clip is added, removed or edited, never while the sequence plays.
+		A track only accepts clips of the type it is made for: [SequenceCameraCutTrack] takes [SequenceCameraCutClip], [SequenceAnimationTrack] takes [SequenceAnimationClip], [SequenceAudioTrack] takes [SequenceAudioClip] and [SequenceSubSequenceTrack] takes [SequenceSubSequenceClip]. [SequenceEventTrack] holds keys instead of clips and accepts none. Adding a clip of the wrong type fails with an error.
+		A clip covers the half-open time range [code][lb]start, start + duration)[/code]. Except on a [SequenceAnimationTrack], clips of one track must not overlap; the editor prevents it and a [SequencePlayer] reports a configuration warning if they do.
+		This class cannot be instantiated. Use one of its subclasses.
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="add_clip">
+			<return type="int" />
+			<param index="0" name="clip" type="SequenceClip" />
+			<description>
+				Inserts [param clip] at its sorted position and returns the index it was inserted at. Returns [code]-1[/code] and prints an error if [param clip] is [code]null[/code], is already in this track, is not of the type this track accepts, or is a [SequenceSubSequenceClip] whose sequence holds this track, directly or through other sequences, which would create a cycle.
+			</description>
+		</method>
+		<method name="get_clip" qualifiers="const">
+			<return type="SequenceClip" />
+			<param index="0" name="index" type="int" />
+			<description>
+				Returns the clip at [param index] in start-time order, or [code]null[/code] if the index is out of range.
+			</description>
+		</method>
+		<method name="get_clip_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				Returns the number of clips in the track.
+			</description>
+		</method>
+		<method name="remove_clip">
+			<return type="void" />
+			<param index="0" name="index" type="int" />
+			<description>
+				Removes the clip at [param index]. Fails with an error if the index is out of range.
+			</description>
+		</method>
+	</methods>
+	<members>
+		<member name="clips" type="SequenceClip[]" setter="set_clips" getter="get_clips" default="[]">
+			The clips of the track, sorted by start time. Setting it re-sorts the given clips; entries that are [code]null[/code], of the wrong type or duplicated are skipped with an error. If one of the clips would create a cycle (see [method add_clip]), the whole assignment is rejected with an error and the current clips are kept.
+		</member>
+		<member name="enabled" type="bool" setter="set_enabled" getter="is_enabled" default="true">
+			If [code]false[/code], the track is skipped during evaluation, as if it were empty.
+		</member>
+		<member name="track_name" type="String" setter="set_track_name" getter="get_track_name" default="&quot;&quot;">
+			The name of the track, shown in the editor. It has no effect on playback.
+		</member>
+	</members>
+</class>

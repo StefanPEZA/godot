@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="SequenceCameraCutTrack" inherits="SequenceTrack" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		A track that switches the current camera.
+	</brief_description>
+	<description>
+		A track of [SequenceCameraCutClip]s. While a clip is active, a [SequencePlayer] makes the clip's camera the current one; this is a hard cut with no blending. Clips of this track must not overlap.
+		When a cut is made, the animation tracks of the sequence have already been applied for that time, so the new camera is in its animated pose on the very frame of the cut. If a parent sequence and a nested sequence both have an active cut, the cut of the parent wins. In a gap between clips, the last camera stays current.
+		The camera that was current before the first cut is made current again when the player stops, finishes or leaves the tree.
+	</description>
+	<tutorials>
+	</tutorials>
+</class>

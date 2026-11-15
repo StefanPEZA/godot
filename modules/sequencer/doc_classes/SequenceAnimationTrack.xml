@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="SequenceAnimationTrack" inherits="SequenceTrack" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		A track that plays animations of an [AnimationMixer].
+	</brief_description>
+	<description>
+		A track of [SequenceAnimationClip]s that plays the animations of the [AnimationMixer] (normally an [AnimationPlayer]) at [member mixer]. Keyframed properties are authored in an ordinary [Animation] on an ordinary [AnimationPlayer]; the track plays that animation as a clip.
+		Two clips of this track may overlap, as long as neither contains the other and no more than two are active at any instant. Over the overlap the clips crossfade linearly, and the two crossfade weights sum to exactly 1. The overlap replaces the [member SequenceAnimationClip.blend_out] of the earlier clip and the [member SequenceAnimationClip.blend_in] of the later one; the outer edges still apply, so the earlier clip's own [member SequenceAnimationClip.blend_in] and the later clip's own [member SequenceAnimationClip.blend_out] ramps still scale the weights. Near those outer edges the total weight can therefore be below 1, and the track blends toward the default values. A lone clip that is blending in or out blends toward the default values (the rest pose or the [code]RESET[/code] animation), as [AnimationTree] does.
+		Tracks are layered: when two animation tracks drive the same property through the same [member mixer], their contributions add up, each weighted by its own clips' weights.
+		While the sequence plays, the source mixer is deactivated (its [member AnimationMixer.active] is set to [code]false[/code]) so that it does not fight the sequence. The previous value is restored when the player stops, finishes or leaves the tree, or when the track no longer uses that mixer. If several [SequencePlayer]s use the same source mixer at once, it is restored when the last of them lets go of it.
+		If the mixer cannot be found, is not an [AnimationMixer], or a clip's animation does not exist, the clip is skipped and the [SequencePlayer] reports a configuration warning.
+	</description>
+	<tutorials>
+	</tutorials>
+	<members>
+		<member name="mixer" type="NodePath" setter="set_mixer" getter="get_mixer" default="NodePath(&quot;&quot;)">
+			The path to the [AnimationMixer] whose animations this track plays, relative to the [member SequencePlayer.root_node] of the player. The node is used as the source of the animation libraries and of the animation root.
+		</member>
+	</members>
+</class>

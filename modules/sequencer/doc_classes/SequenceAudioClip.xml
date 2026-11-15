@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="SequenceAudioClip" inherits="SequenceClip" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		A clip that plays an audio stream.
+	</brief_description>
+	<description>
+		A clip for a [SequenceAudioTrack]. While the clip is active during playback, the track's audio player node plays [member stream] at the position [code]offset + (t - start)[/code], where [code]t[/code] is the time on the sequence's timeline, and stops it when the clip ends. See [SequenceAudioTrack] for how the stream is kept in sync and restored.
+	</description>
+	<tutorials>
+	</tutorials>
+	<members>
+		<member name="offset" type="float" setter="set_offset" getter="get_offset" default="0.0">
+			The position in seconds in the stream at which the clip starts. Negative values are clamped to [code]0.0[/code].
+		</member>
+		<member name="stream" type="AudioStream" setter="set_stream" getter="get_stream">
+			The audio stream to play. If [code]null[/code], the clip is skipped and the [SequencePlayer] reports a configuration warning.
+		</member>
+		<member name="volume_db" type="float" setter="set_volume_db" getter="get_volume_db" default="0.0">
+			The volume of the stream in decibels, set on the track's audio player node while the clip plays. The node's previous volume is restored when the sequence stops.
+		</member>
+	</members>
+</class>
