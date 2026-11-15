@@ -30,11 +30,19 @@
 
 #pragma once
 
+#include "../motion_matching_baker.h"
 #include "../motion_matching_database.h"
 
 #include "core/io/resource_loader.h"
 #include "core/io/resource_saver.h"
 #include "core/math/random_pcg.h"
+#include "scene/3d/node_3d.h"
+#include "scene/3d/skeleton_3d.h"
+#include "scene/animation/animation_tree.h"
+#include "scene/main/scene_tree.h"
+#include "scene/main/window.h"
+#include "scene/resources/animation.h"
+#include "scene/resources/animation_library.h"
 #include "tests/signal_watcher.h"
 #include "tests/test_macros.h"
 #include "tests/test_utils.h"
@@ -340,7 +348,7 @@ TEST_CASE("[MotionMatching] Inconsistent baked data is rejected") {
 	data.fingerprint = 7;
 
 	ERR_PRINT_OFF;
-	db->set_baked(data);
+	CHECK_FALSE(db->set_baked(data));
 	ERR_PRINT_ON;
 	// The previous data is kept.
 	CHECK(db->is_baked());
@@ -384,6 +392,429 @@ TEST_CASE("[MotionMatching] Baked data survives save and load") {
 
 	Vector<float> query = filled_query(10, 7.0f);
 	CHECK(loaded->find_best(query.ptr(), 0) == 5);
+}
+
+// The test character, built by make_character(): a Node3D added to the test SceneTree, holding
+// - a Skeleton3D "Skeleton" with the bones Root, Hips (child of Root, rest origin (0, 1, 0)),
+//   FootL and FootR (children of Hips, rest origins (0.2, -1, 0) and (-0.2, -1, 0));
+// - an AnimationTree "AnimationTree" with root_motion_track "Skeleton:Root" and one library
+//   (the default one, so the clips are named without a prefix) holding, keyed at 30 Hz:
+//   idle (loops, 1 s): Hips y = 1 + 0.02 sin(2 pi t), the root stays at rest.
+//   walk_fwd (loops, 1 s): root at (0, 0, 1.5 t), FootL z = 0.3 sin(2 pi t), FootR z = -0.3 sin(2 pi t).
+//   walk_right (loops, 1 s): root at (1.5 t, 0, 0), FootL x = 0.2 + 0.3 sin(2 pi t), FootR x = -0.2 - 0.3 sin(2 pi t).
+//   stop (does not loop, 1.5 s): root at (0, 0, 1.5 t - 0.5 t^2).
+// Every clip has a key at t = length. The tree has no tree_root. The Node3D and its children are
+// deleted when the TestCharacter is destroyed, so a test may build several characters.
+struct TestCharacter {
+	Node3D *root = nullptr;
+	Skeleton3D *skeleton = nullptr;
+	AnimationTree *tree = nullptr;
+	Ref<AnimationLibrary> library;
+
+	TestCharacter() = default;
+	TestCharacter(const TestCharacter &) = delete;
+	TestCharacter &operator=(const TestCharacter &) = delete;
+	TestCharacter(TestCharacter &&p_other) :
+			root(p_other.root), skeleton(p_other.skeleton), tree(p_other.tree), library(p_other.library) {
+		p_other.root = nullptr;
+		p_other.skeleton = nullptr;
+		p_other.tree = nullptr;
+		p_other.library.unref();
+	}
+	TestCharacter &operator=(TestCharacter &&) = delete;
+	~TestCharacter() {
+		if (root) {
+			memdelete(root);
+		}
+	}
+};
+
+// Adds a position track for p_bone with a key every 1/30 s from 0 to the clip's length, both included.
+template <typename F>
+static void _add_bone_position_track(const Ref<Animation> &p_animation, const String &p_bone, F p_position) {
+	const int track = p_animation->add_track(Animation::TYPE_POSITION_3D);
+	p_animation->track_set_path(track, NodePath("Skeleton:" + p_bone));
+	const int last_key = (int)Math::round(p_animation->get_length() * 30.0);
+	for (int i = 0; i <= last_key; i++) {
+		const double t = i / 30.0;
+		p_animation->position_track_insert_key(track, t, p_position(t));
+	}
+}
+
+static Ref<Animation> _make_clip(double p_length, Animation::LoopMode p_loop_mode) {
+	Ref<Animation> animation;
+	animation.instantiate();
+	animation->set_length(p_length);
+	animation->set_loop_mode(p_loop_mode);
+	return animation;
+}
+
+static TestCharacter make_character() {
+	TestCharacter character;
+	character.root = memnew(Node3D);
+	character.root->set_name("Character");
+
+	character.skeleton = memnew(Skeleton3D);
+	character.skeleton->set_name("Skeleton");
+	const int root_bone = character.skeleton->add_bone("Root");
+	const int hips = character.skeleton->add_bone("Hips");
+	character.skeleton->set_bone_parent(hips, root_bone);
+	character.skeleton->set_bone_rest(hips, Transform3D(Basis(), Vector3(0, 1, 0)));
+	const int foot_l = character.skeleton->add_bone("FootL");
+	character.skeleton->set_bone_parent(foot_l, hips);
+	character.skeleton->set_bone_rest(foot_l, Transform3D(Basis(), Vector3(0.2, -1, 0)));
+	const int foot_r = character.skeleton->add_bone("FootR");
+	character.skeleton->set_bone_parent(foot_r, hips);
+	character.skeleton->set_bone_rest(foot_r, Transform3D(Basis(), Vector3(-0.2, -1, 0)));
+	character.root->add_child(character.skeleton);
+
+	character.library.instantiate();
+
+	Ref<Animation> idle = _make_clip(1.0, Animation::LOOP_LINEAR);
+	_add_bone_position_track(idle, "Hips", [](double t) { return Vector3(0, 1 + 0.02 * Math::sin(Math::TAU * t), 0); });
+	character.library->add_animation("idle", idle);
+
+	Ref<Animation> walk_fwd = _make_clip(1.0, Animation::LOOP_LINEAR);
+	_add_bone_position_track(walk_fwd, "Root", [](double t) { return Vector3(0, 0, 1.5 * t); });
+	_add_bone_position_track(walk_fwd, "FootL", [](double t) { return Vector3(0.2, -1, 0.3 * Math::sin(Math::TAU * t)); });
+	_add_bone_position_track(walk_fwd, "FootR", [](double t) { return Vector3(-0.2, -1, -0.3 * Math::sin(Math::TAU * t)); });
+	character.library->add_animation("walk_fwd", walk_fwd);
+
+	Ref<Animation> walk_right = _make_clip(1.0, Animation::LOOP_LINEAR);
+	_add_bone_position_track(walk_right, "Root", [](double t) { return Vector3(1.5 * t, 0, 0); });
+	_add_bone_position_track(walk_right, "FootL", [](double t) { return Vector3(0.2 + 0.3 * Math::sin(Math::TAU * t), -1, 0); });
+	_add_bone_position_track(walk_right, "FootR", [](double t) { return Vector3(-0.2 - 0.3 * Math::sin(Math::TAU * t), -1, 0); });
+	character.library->add_animation("walk_right", walk_right);
+
+	Ref<Animation> stop = _make_clip(1.5, Animation::LOOP_NONE);
+	_add_bone_position_track(stop, "Root", [](double t) { return Vector3(0, 0, 1.5 * t - 0.5 * t * t); });
+	character.library->add_animation("stop", stop);
+
+	character.tree = memnew(AnimationTree);
+	character.tree->set_name("AnimationTree");
+	character.tree->add_animation_library("", character.library);
+	character.tree->set_root_motion_track(NodePath("Skeleton:Root"));
+	character.root->add_child(character.tree);
+
+	SceneTree::get_singleton()->get_root()->add_child(character.root);
+	return character;
+}
+
+// The database of the test character: the four clips, feature bones FootL, FootR and Hips, and the
+// default trajectory times (0.33, 0.67, 1.0 s): 18 bone columns and 30 columns in all.
+static Ref<MotionMatchingDatabase> make_character_database() {
+	Ref<MotionMatchingDatabase> db;
+	db.instantiate();
+	TypedArray<StringName> animations;
+	animations.push_back(StringName("idle"));
+	animations.push_back(StringName("walk_fwd"));
+	animations.push_back(StringName("walk_right"));
+	animations.push_back(StringName("stop"));
+	db->set_animations(animations);
+	PackedStringArray bones;
+	bones.push_back("FootL");
+	bones.push_back("FootR");
+	bones.push_back("Hips");
+	db->set_feature_bones(bones);
+	return db;
+}
+
+TEST_CASE("[MotionMatching][SceneTree] Bake: frames and clips") {
+	TestCharacter character = make_character();
+	Ref<MotionMatchingDatabase> db = make_character_database();
+	SIGNAL_WATCH(db.ptr(), "changed");
+	CHECK(db->bake(character.tree) == OK);
+	SIGNAL_CHECK("changed", { {} });
+	SIGNAL_UNWATCH(db.ptr(), "changed");
+	CHECK(db->get_bake_errors().is_empty());
+	CHECK(db->is_baked());
+	REQUIRE(db->get_clip_count() == 4);
+	CHECK(db->get_clip(0).name == StringName("idle"));
+	CHECK(db->get_clip(0).frame_count == 30);
+	CHECK(db->get_clip(1).name == StringName("walk_fwd"));
+	CHECK(db->get_clip(1).first_frame == 30);
+	CHECK(db->get_clip(1).frame_count == 30); // walk_fwd, looping.
+	CHECK(db->get_clip(1).searchable_count == 30);
+	CHECK(db->get_clip(1).loop);
+	CHECK(db->get_clip(1).length == doctest::Approx(1.0));
+	CHECK(db->get_clip(2).name == StringName("walk_right"));
+	CHECK(db->get_clip(3).name == StringName("stop"));
+	CHECK(db->get_clip(3).first_frame == 90);
+	CHECK(db->get_clip(3).frame_count == 46); // stop: floor(1.5 * 30) + 1.
+	CHECK(db->get_clip(3).searchable_count == 16); // Times 0 .. 0.5 s.
+	CHECK_FALSE(db->get_clip(3).loop);
+	CHECK(db->get_clip(3).length == doctest::Approx(1.5));
+	CHECK(db->get_frame_count() == 136);
+	CHECK(db->get_feature_count() == 30);
+	CHECK(db->get_frame_features(0).size() == 30);
+	CHECK(db->matches(character.tree));
+	CHECK_FALSE(db->matches(nullptr));
+}
+
+// The 30 de-normalised features of p_frame. REQUIRE does not stop a test in this build, so a
+// frame that does not exist gives 30 NaNs (which fail every check) instead of an empty array.
+static PackedFloat32Array _features(const Ref<MotionMatchingDatabase> &p_db, int p_frame) {
+	PackedFloat32Array features = p_db->get_frame_features(p_frame);
+	CHECK(features.size() == 30);
+	if (features.size() != 30) {
+		features.resize(30);
+		features.fill(NAN);
+	}
+	return features;
+}
+
+TEST_CASE("[MotionMatching][SceneTree] Bake: features") {
+	TestCharacter character = make_character();
+	Ref<MotionMatchingDatabase> db = make_character_database();
+	REQUIRE(db->bake(character.tree) == OK);
+	const int B = 18;
+	REQUIRE(db->get_bone_column_count() == B);
+
+	// walk_fwd at t = 0.5.
+	const int frame = db->get_frame_at(1, 0.5);
+	REQUIRE(frame == 45);
+	PackedFloat32Array f = _features(db, frame);
+	CHECK(f[B + 0] == doctest::Approx(0.0)); // Trajectory 0 x.
+	CHECK(f[B + 1] == doctest::Approx(1.5 * 0.33).epsilon(0.01)); // Trajectory 0 z.
+	CHECK(f[B + 9] == doctest::Approx(1.5 * 1.0).epsilon(0.01)); // Trajectory 2 z: wraps the loop, keeps moving.
+	CHECK(f[B + 2] == doctest::Approx(0.0)); // Facing x.
+	CHECK(f[B + 3] == doctest::Approx(1.0)); // Facing z.
+	CHECK(db->get_frame_root_velocity(frame).x == doctest::Approx(0.0));
+	CHECK(db->get_frame_root_velocity(frame).y == doctest::Approx(1.5).epsilon(0.01));
+
+	// Bone features are relative to the root: FootL (bone 0) position z is 0.3 sin(2 pi t) with no
+	// 1.5 t term, and its y is 0 (hips rest 1 + foot rest -1); Hips (bone 2) position is (0, 1, 0).
+	CHECK(f[0] == doctest::Approx(0.2));
+	CHECK(f[1] == doctest::Approx(0.0));
+	CHECK(f[2] == doctest::Approx(0.0));
+	CHECK(f[12] == doctest::Approx(0.0));
+	CHECK(f[13] == doctest::Approx(1.0));
+	CHECK(f[14] == doctest::Approx(0.0));
+	// walk_fwd at t = 0.2 (sample 6). Velocities are forward differences one sample apart.
+	PackedFloat32Array sixth = _features(db, db->get_frame_at(1, 0.2));
+	const double foot_z = 0.3 * Math::sin(Math::TAU * 6.0 / 30.0);
+	const double foot_z_next = 0.3 * Math::sin(Math::TAU * 7.0 / 30.0);
+	CHECK(sixth[2] == doctest::Approx(foot_z));
+	CHECK(sixth[5] == doctest::Approx((foot_z_next - foot_z) * 30.0)); // FootL velocity z.
+	CHECK(sixth[8] == doctest::Approx(-foot_z)); // FootR (bone 1) position z.
+	CHECK(sixth[13] == doctest::Approx(1.0));
+
+	// walk_right: trajectory 0 is (1.5 * 0.33, 0), root velocity (1.5, 0).
+	const int right = db->get_frame_at(2, 0.5);
+	PackedFloat32Array r = _features(db, right);
+	CHECK(r[B + 0] == doctest::Approx(1.5 * 0.33).epsilon(0.01));
+	CHECK(r[B + 1] == doctest::Approx(0.0));
+	CHECK(r[B + 2] == doctest::Approx(0.0)); // The root does not turn: facing stays +Z.
+	CHECK(r[B + 3] == doctest::Approx(1.0));
+	CHECK(db->get_frame_root_velocity(right).x == doctest::Approx(1.5).epsilon(0.01));
+	CHECK(db->get_frame_root_velocity(right).y == doctest::Approx(0.0));
+
+	// stop at t = 0: trajectory 2 z == 1.5 * 1.0 - 0.5 == 1.0.
+	PackedFloat32Array s = _features(db, db->get_frame_at(3, 0.0));
+	CHECK(s[B + 9] == doctest::Approx(1.0));
+	CHECK(s[B + 8] == doctest::Approx(0.0));
+
+	// idle: every trajectory position is 0.
+	const MotionMatchingDatabase::Clip &idle = db->get_clip(0);
+	for (int i = 0; i < idle.frame_count; i++) {
+		PackedFloat32Array g = _features(db, idle.first_frame + i);
+		for (int j = 0; j < 3; j++) {
+			CHECK(g[B + 4 * j] == doctest::Approx(0.0));
+			CHECK(g[B + 4 * j + 1] == doctest::Approx(0.0));
+		}
+	}
+
+	// A database with only "idle" (every trajectory column constant, so zero standard deviation)
+	// bakes OK and every value of every get_frame_row() is finite.
+	Ref<MotionMatchingDatabase> idle_db = make_character_database();
+	TypedArray<StringName> only_idle;
+	only_idle.push_back(StringName("idle"));
+	idle_db->set_animations(only_idle);
+	REQUIRE(idle_db->bake(character.tree) == OK);
+	REQUIRE(idle_db->get_frame_count() == 30);
+	bool all_finite = true;
+	for (int i = 0; i < idle_db->get_frame_count(); i++) {
+		const float *row = idle_db->get_frame_row(i);
+		for (int c = 0; c < 30; c++) {
+			all_finite = all_finite && Math::is_finite(row[c]);
+		}
+	}
+	CHECK(all_finite);
+}
+
+// Expects p_db->bake(p_mixer) to fail with an error containing p_text and to keep the old data.
+static void check_bake_fails(const Ref<MotionMatchingDatabase> &p_db, AnimationMixer *p_mixer, const String &p_text) {
+	INFO("Expected a bake error containing: ", p_text);
+	const int frames = p_db->get_frame_count();
+	const uint32_t fingerprint = p_db->get_fingerprint();
+	const uint32_t version = p_db->get_bake_version();
+	ERR_PRINT_OFF;
+	const Error err = p_db->bake(p_mixer);
+	ERR_PRINT_ON;
+	CHECK(err == FAILED);
+	bool found = false;
+	for (const String &error : p_db->get_bake_errors()) {
+		found = found || error.contains(p_text);
+	}
+	CHECK(found);
+	CHECK(p_db->get_frame_count() == frames);
+	CHECK(p_db->get_fingerprint() == fingerprint);
+	CHECK(p_db->get_bake_version() == version);
+}
+
+TEST_CASE("[MotionMatching][SceneTree] Bake: errors keep the old data") {
+	TestCharacter character = make_character();
+	Ref<MotionMatchingDatabase> db = make_character_database();
+	REQUIRE(db->bake(character.tree) == OK);
+	REQUIRE(db->get_frame_count() == 136);
+	const TypedArray<StringName> animations = db->get_animations();
+	const PackedStringArray bones = db->get_feature_bones();
+	const PackedFloat32Array times = db->get_trajectory_times();
+
+	check_bake_fails(db, nullptr, "AnimationMixer");
+
+	character.tree->set_root_motion_track(NodePath());
+	check_bake_fails(db, character.tree, "root_motion_track");
+	character.tree->set_root_motion_track(NodePath("Skeleton:Nope"));
+	check_bake_fails(db, character.tree, "Skeleton:Nope");
+	character.tree->set_root_motion_track(NodePath("AnimationTree:Root")); // Not a Skeleton3D.
+	check_bake_fails(db, character.tree, "AnimationTree:Root");
+	character.tree->set_root_motion_track(NodePath("Skeleton:Root"));
+
+	TypedArray<StringName> with_missing = animations.duplicate();
+	with_missing.push_back(StringName("missing"));
+	db->set_animations(with_missing);
+	check_bake_fails(db, character.tree, "missing");
+	db->set_animations(animations);
+
+	PackedStringArray with_tail = bones;
+	with_tail.push_back("Tail");
+	db->set_feature_bones(with_tail);
+	check_bake_fails(db, character.tree, "Tail");
+	db->set_feature_bones(bones);
+
+	db->set_animations(TypedArray<StringName>());
+	check_bake_fails(db, character.tree, "no animations");
+	db->set_animations(animations);
+
+	db->set_feature_bones(PackedStringArray());
+	check_bake_fails(db, character.tree, "no feature bones");
+	db->set_feature_bones(bones);
+
+	db->set_trajectory_times(PackedFloat32Array());
+	check_bake_fails(db, character.tree, "no trajectory times");
+	PackedFloat32Array with_zero = times;
+	with_zero.push_back(0.0f);
+	db->set_trajectory_times(with_zero);
+	check_bake_fails(db, character.tree, "trajectory time 0.0 ");
+	db->set_trajectory_times(times);
+
+	db->set_sample_rate(0.0f);
+	check_bake_fails(db, character.tree, "sample rate 0.0 ");
+	db->set_sample_rate(30.0f);
+
+	// "stop" is 1.5 s long: with a trajectory time of 2 s none of its frames has a real future.
+	TypedArray<StringName> only_stop;
+	only_stop.push_back(StringName("stop"));
+	db->set_animations(only_stop);
+	PackedFloat32Array two_seconds;
+	two_seconds.push_back(2.0f);
+	db->set_trajectory_times(two_seconds);
+	check_bake_fails(db, character.tree, "searchable");
+	db->set_trajectory_times(times);
+
+	Ref<Animation> tiny = _make_clip(0.01, Animation::LOOP_NONE);
+	character.library->add_animation("tiny", tiny);
+	TypedArray<StringName> with_tiny = animations.duplicate();
+	with_tiny.push_back(StringName("tiny"));
+	db->set_animations(with_tiny);
+	check_bake_fails(db, character.tree, "tiny");
+
+	// The errors are those of the last call: a good bake clears them.
+	db->set_animations(animations);
+	CHECK(db->bake(character.tree) == OK);
+	CHECK(db->get_bake_errors().is_empty());
+	CHECK(db->matches(character.tree));
+}
+
+TEST_CASE("[MotionMatching][SceneTree] Fingerprint") {
+	TestCharacter character = make_character();
+	Ref<MotionMatchingDatabase> db = make_character_database();
+	REQUIRE(db->bake(character.tree) == OK);
+	CHECK(db->matches(character.tree));
+	CHECK(db->get_fingerprint() == MotionMatchingBaker::compute_fingerprint(*db.ptr(), character.tree));
+
+	const TypedArray<StringName> animations = db->get_animations();
+	const PackedStringArray bones = db->get_feature_bones();
+	const PackedFloat32Array times = db->get_trajectory_times();
+	PackedStringArray two_bones;
+	two_bones.push_back("FootL");
+	two_bones.push_back("FootR");
+	PackedFloat32Array other_times;
+	other_times.push_back(0.5f);
+	TypedArray<StringName> three_animations = animations.duplicate();
+	three_animations.remove_at(0);
+	Ref<Animation> walk_fwd = character.tree->get_animation("walk_fwd");
+	Ref<Animation> stop = character.tree->get_animation("stop");
+
+	// Change p_change (p_apply) or undo it (!p_apply); returns its name.
+	auto change = [&](int p_change, bool p_apply) -> const char * {
+		switch (p_change) {
+			case 0:
+				db->set_sample_rate(p_apply ? 24.0f : 30.0f);
+				return "sample_rate";
+			case 1:
+				db->set_bone_position_weight(p_apply ? 2.0f : 1.0f);
+				return "bone_position_weight";
+			case 2:
+				db->set_bone_velocity_weight(p_apply ? 2.0f : 1.0f);
+				return "bone_velocity_weight";
+			case 3:
+				db->set_trajectory_position_weight(p_apply ? 2.0f : 1.0f);
+				return "trajectory_position_weight";
+			case 4:
+				db->set_trajectory_facing_weight(p_apply ? 2.0f : 1.5f);
+				return "trajectory_facing_weight";
+			case 5:
+				db->set_feature_bones(p_apply ? two_bones : bones);
+				return "feature_bones";
+			case 6:
+				db->set_trajectory_times(p_apply ? other_times : times);
+				return "trajectory_times";
+			case 7:
+				db->set_animations(p_apply ? three_animations : animations);
+				return "animations";
+			case 8:
+				character.tree->set_root_motion_track(NodePath(p_apply ? "Skeleton:Hips" : "Skeleton:Root"));
+				return "root_motion_track";
+			case 9:
+				walk_fwd->set_length(p_apply ? 0.9 : 1.0);
+				return "clip length";
+			case 10:
+				stop->set_loop_mode(p_apply ? Animation::LOOP_LINEAR : Animation::LOOP_NONE);
+				return "clip loop mode";
+		}
+		return nullptr;
+	};
+	// Each change makes the database stale and a re-bake makes it match again; so does undoing it.
+	for (int i = 0;; i++) {
+		const char *name = change(i, true);
+		if (name == nullptr) {
+			break;
+		}
+		INFO("Changed: ", name);
+		CHECK_FALSE(db->matches(character.tree));
+		CHECK(db->bake(character.tree) == OK);
+		CHECK(db->matches(character.tree));
+		change(i, false);
+		CHECK_FALSE(db->matches(character.tree));
+		CHECK(db->bake(character.tree) == OK);
+		CHECK(db->matches(character.tree));
+	}
+
+	// A second character has the same clip names, lengths and loop modes and the same track.
+	TestCharacter second = make_character();
+	CHECK(db->matches(second.tree));
 }
 
 } // namespace TestMotionMatching

@@ -34,7 +34,10 @@
 #include "core/templates/local_vector.h"
 #include "core/variant/typed_array.h"
 
-// Settings, the baked feature table and the search over it. No scene access.
+class AnimationMixer;
+
+// Settings, the baked feature table and the search over it. No scene access, except that
+// bake() hands the mixer to MotionMatchingBaker.
 //
 // Column layout of a feature row: with B = get_bone_column_count(), feature bone i has its
 // position at 6 * i .. 6 * i + 2 and its velocity at 6 * i + 3 .. 6 * i + 5; trajectory time j
@@ -78,6 +81,7 @@ private:
 	int baked_columns = 0;
 	int frame_count = 0;
 	uint32_t bake_version = 0;
+	PackedStringArray bake_errors; // Of the last bake() call.
 
 	static bool _validate(const BakedData &p_data, String &r_error);
 
@@ -111,10 +115,19 @@ public:
 	int get_feature_count() const; // Bone columns + 4 * trajectory_times.size().
 
 	bool is_baked() const;
-	// Replaces the baked data, increments the bake version and emits `changed`. Data whose
-	// sizes are inconsistent is rejected (an error is printed) and the previous data is kept.
-	// root_velocities may be empty, in which case every frame reports a zero velocity.
-	void set_baked(const BakedData &p_data);
+	// Samples the animations of p_mixer on its skeleton and replaces the baked data with the
+	// result. On failure returns FAILED, keeps the previous data and lists the problems in
+	// get_bake_errors(). Never call it while p_mixer is processing.
+	Error bake(AnimationMixer *p_mixer);
+	PackedStringArray get_bake_errors() const; // Of the last bake() call; empty after a success.
+	// True when baked and the fingerprint of the bake equals the one computed now for p_mixer.
+	bool matches(const AnimationMixer *p_mixer) const;
+
+	// Replaces the baked data, increments the bake version, emits `changed` and returns true.
+	// Data whose sizes are inconsistent is rejected (an error is printed), the previous data is
+	// kept and false is returned. root_velocities may be empty, in which case every frame
+	// reports a zero velocity.
+	bool set_baked(const BakedData &p_data);
 	void clear_baked();
 	uint32_t get_bake_version() const;
 	uint32_t get_fingerprint() const;

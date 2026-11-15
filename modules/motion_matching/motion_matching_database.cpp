@@ -30,7 +30,10 @@
 
 #include "motion_matching_database.h"
 
+#include "motion_matching_baker.h"
+
 #include "core/object/class_db.h"
+#include "scene/animation/animation_mixer.h"
 
 bool MotionMatchingDatabase::_validate(const BakedData &p_data, String &r_error) {
 	const int64_t columns = p_data.offset.size();
@@ -164,9 +167,9 @@ bool MotionMatchingDatabase::is_baked() const {
 	return frame_count > 0;
 }
 
-void MotionMatchingDatabase::set_baked(const BakedData &p_data) {
+bool MotionMatchingDatabase::set_baked(const BakedData &p_data) {
 	String error;
-	ERR_FAIL_COND_MSG(!_validate(p_data, error), vformat("Invalid motion matching bake data: %s", error));
+	ERR_FAIL_COND_V_MSG(!_validate(p_data, error), false, vformat("Invalid motion matching bake data: %s", error));
 
 	baked = p_data;
 	baked_columns = baked.clips.is_empty() ? 0 : (int)baked.offset.size();
@@ -176,6 +179,7 @@ void MotionMatchingDatabase::set_baked(const BakedData &p_data) {
 	}
 	bake_version++;
 	emit_changed();
+	return true;
 }
 
 void MotionMatchingDatabase::clear_baked() {
@@ -184,6 +188,30 @@ void MotionMatchingDatabase::clear_baked() {
 	frame_count = 0;
 	bake_version++;
 	emit_changed();
+}
+
+Error MotionMatchingDatabase::bake(AnimationMixer *p_mixer) {
+	// Cleared first, so that a listener of `changed` emitted by set_baked() sees no stale errors.
+	bake_errors.clear();
+	BakedData data;
+	Error error = MotionMatchingBaker::bake(*this, p_mixer, data, bake_errors);
+	if (error == OK && !set_baked(data)) {
+		bake_errors.push_back("The baked data was inconsistent and was not stored.");
+		error = FAILED;
+	}
+	if (error != OK) {
+		ERR_PRINT(vformat("Motion matching bake failed, the previous data is kept:\n%s", String("\n").join(bake_errors)));
+		return FAILED;
+	}
+	return OK;
+}
+
+PackedStringArray MotionMatchingDatabase::get_bake_errors() const {
+	return bake_errors;
+}
+
+bool MotionMatchingDatabase::matches(const AnimationMixer *p_mixer) const {
+	return p_mixer != nullptr && is_baked() && baked.fingerprint == MotionMatchingBaker::compute_fingerprint(*this, p_mixer);
 }
 
 uint32_t MotionMatchingDatabase::get_bake_version() const {
@@ -434,6 +462,9 @@ void MotionMatchingDatabase::_bind_methods() {
 
 	ClassDB::bind_method(D_METHOD("get_bone_column_count"), &MotionMatchingDatabase::get_bone_column_count);
 	ClassDB::bind_method(D_METHOD("get_feature_count"), &MotionMatchingDatabase::get_feature_count);
+	ClassDB::bind_method(D_METHOD("bake", "mixer"), &MotionMatchingDatabase::bake);
+	ClassDB::bind_method(D_METHOD("get_bake_errors"), &MotionMatchingDatabase::get_bake_errors);
+	ClassDB::bind_method(D_METHOD("matches", "mixer"), &MotionMatchingDatabase::matches);
 	ClassDB::bind_method(D_METHOD("is_baked"), &MotionMatchingDatabase::is_baked);
 	ClassDB::bind_method(D_METHOD("clear_baked"), &MotionMatchingDatabase::clear_baked);
 	ClassDB::bind_method(D_METHOD("get_bake_version"), &MotionMatchingDatabase::get_bake_version);
