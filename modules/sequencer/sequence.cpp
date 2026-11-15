@@ -63,6 +63,45 @@ bool find_cycle(const Sequence *p_sequence, HashSet<const Sequence *> &r_path, H
 	return false;
 }
 
+// What reach() looks for; null members never match.
+struct ReachTarget {
+	const Sequence *sequence = nullptr;
+	const SequenceTrack *track = nullptr;
+	const SequenceClip *clip = nullptr;
+};
+
+// Depth-first search from `p_from` through the sub-sequence clips. `r_visited` makes it end on
+// a cycle.
+bool reach(const Sequence *p_from, const ReachTarget &p_target, HashSet<const Sequence *> &r_visited) {
+	if (p_from == p_target.sequence) {
+		return true;
+	}
+	if (r_visited.has(p_from)) {
+		return false;
+	}
+	r_visited.insert(p_from);
+	for (int i = 0; i < p_from->get_track_count(); i++) {
+		const Ref<SequenceTrack> track = p_from->get_track(i);
+		if (track.is_null()) {
+			continue;
+		}
+		if (track.ptr() == p_target.track) {
+			return true;
+		}
+		for (int j = 0; j < track->get_clip_count(); j++) {
+			const Ref<SequenceClip> clip = track->get_clip(j);
+			if (clip.ptr() == p_target.clip) {
+				return true;
+			}
+			const SequenceSubSequenceClip *sub_clip = Object::cast_to<SequenceSubSequenceClip>(clip.ptr());
+			if (sub_clip && sub_clip->get_sequence().is_valid() && reach(sub_clip->get_sequence().ptr(), p_target, r_visited)) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
 } // namespace
 
 void Sequence::_track_changed() {
@@ -105,10 +144,43 @@ bool Sequence::has_cycle() const {
 	return find_cycle(this, path, done);
 }
 
+bool Sequence::can_reach_sequence(const Sequence *p_sequence) const {
+	ReachTarget target;
+	target.sequence = p_sequence;
+	HashSet<const Sequence *> visited;
+	return reach(this, target, visited);
+}
+
+bool Sequence::can_reach_track(const SequenceTrack *p_track) const {
+	ReachTarget target;
+	target.track = p_track;
+	HashSet<const Sequence *> visited;
+	return reach(this, target, visited);
+}
+
+bool Sequence::can_reach_clip(const SequenceClip *p_clip) const {
+	ReachTarget target;
+	target.clip = p_clip;
+	HashSet<const Sequence *> visited;
+	return reach(this, target, visited);
+}
+
+bool Sequence::_closes_cycle(const SequenceTrack *p_track) const {
+	for (int i = 0; i < p_track->get_clip_count(); i++) {
+		const Ref<SequenceClip> clip = p_track->get_clip(i);
+		const SequenceSubSequenceClip *sub_clip = Object::cast_to<SequenceSubSequenceClip>(clip.ptr());
+		if (sub_clip && sub_clip->get_sequence().is_valid() && sub_clip->get_sequence()->can_reach_sequence(this)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 void Sequence::add_track(const Ref<SequenceTrack> &p_track, int p_position) {
 	ERR_FAIL_COND(p_track.is_null());
 	ERR_FAIL_COND_MSG(tracks.has(p_track), "The track is already in this sequence.");
 	ERR_FAIL_COND(p_position < -1 || p_position > tracks.size());
+	ERR_FAIL_COND_MSG(_closes_cycle(p_track.ptr()), "Cannot add a track whose sub-sequence clips play this sequence (directly or through other sequences): it would create a cycle.");
 
 	if (p_position == -1) {
 		p_position = tracks.size();
@@ -147,6 +219,13 @@ Ref<SequenceTrack> Sequence::get_track(int p_index) const {
 }
 
 void Sequence::set_tracks(const TypedArray<SequenceTrack> &p_tracks) {
+	// Checked before anything changes, so a refused list keeps the current tracks (as the
+	// Inspector expects when it assigns an edited copy).
+	for (int i = 0; i < p_tracks.size(); i++) {
+		const Ref<SequenceTrack> track = p_tracks[i];
+		ERR_FAIL_COND_MSG(track.is_valid() && _closes_cycle(track.ptr()), vformat("Cannot set the tracks: the sub-sequence clips of track %d play this sequence (directly or through other sequences), which would create a cycle.", i));
+	}
+
 	for (const Ref<SequenceTrack> &track : tracks) {
 		track->disconnect_changed(callable_mp(this, &Sequence::_track_changed));
 	}

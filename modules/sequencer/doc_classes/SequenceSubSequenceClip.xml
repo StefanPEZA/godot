@@ -13,7 +13,7 @@
 			The position in seconds in the nested sequence at which the clip starts. Negative values are clamped to [code]0.0[/code].
 		</member>
 		<member name="sequence" type="Sequence" setter="set_sequence" getter="get_sequence">
-			The sequence to play inside the parent. It must not contain the parent sequence, directly or through other sequences: a [SequencePlayer] refuses to use a sequence that leads back to itself.
+			The sequence to play inside the parent. Assigning a sequence that plays the sequence holding this clip, directly or through other sequences, would create a cycle: it is rejected with an error and the current value is kept. [method SequenceTrack.add_clip], [member SequenceTrack.clips], [method Sequence.add_track] and [member Sequence.tracks] reject the clips and tracks that would close such a loop in the same way.
 		</member>
 		<member name="speed" type="float" setter="set_speed" getter="get_speed" default="1.0">
 			The playback speed of the nested sequence relative to the parent. [code]2.0[/code] plays it twice as fast. Values below [code]0.001[/code] are clamped to [code]0.001[/code].

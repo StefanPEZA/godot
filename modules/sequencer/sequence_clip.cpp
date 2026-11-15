@@ -252,6 +252,9 @@ void SequenceSubSequenceClip::set_sequence(const Ref<Sequence> &p_sequence) {
 	if (sequence == p_sequence) {
 		return;
 	}
+	// The clip is reachable from the new sequence if that sequence plays, directly or through
+	// other sequences, the sequence holding this clip.
+	ERR_FAIL_COND_MSG(p_sequence.is_valid() && p_sequence->can_reach_clip(this), "Cannot assign a sequence that plays this clip's own sequence (directly or through other sequences): it would create a cycle.");
 	sequence = p_sequence;
 	emit_changed();
 }

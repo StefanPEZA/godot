@@ -16,7 +16,7 @@
 			<return type="int" />
 			<param index="0" name="clip" type="SequenceClip" />
 			<description>
-				Inserts [param clip] at its sorted position and returns the index it was inserted at. Returns [code]-1[/code] and prints an error if [param clip] is [code]null[/code], is already in this track, or is not of the type this track accepts.
+				Inserts [param clip] at its sorted position and returns the index it was inserted at. Returns [code]-1[/code] and prints an error if [param clip] is [code]null[/code], is already in this track, is not of the type this track accepts, or is a [SequenceSubSequenceClip] whose sequence holds this track, directly or through other sequences, which would create a cycle.
 			</description>
 		</method>
 		<method name="get_clip" qualifiers="const">
@@ -42,7 +42,7 @@
 	</methods>
 	<members>
 		<member name="clips" type="SequenceClip[]" setter="set_clips" getter="get_clips" default="[]">
-			The clips of the track, sorted by start time. Setting it re-sorts the given clips; entries that are [code]null[/code], of the wrong type or duplicated are skipped with an error.
+			The clips of the track, sorted by start time. Setting it re-sorts the given clips; entries that are [code]null[/code], of the wrong type or duplicated are skipped with an error. If one of the clips would create a cycle (see [method add_clip]), the whole assignment is rejected with an error and the current clips are kept.
 		</member>
 		<member name="enabled" type="bool" setter="set_enabled" getter="is_enabled" default="true">
 			If [code]false[/code], the track is skipped during evaluation, as if it were empty.

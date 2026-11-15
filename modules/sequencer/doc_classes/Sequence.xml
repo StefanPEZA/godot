@@ -17,7 +17,7 @@
 			<param index="0" name="track" type="SequenceTrack" />
 			<param index="1" name="position" type="int" default="-1" />
 			<description>
-				Inserts [param track] at [param position] in [member tracks]. The default of [code]-1[/code] appends it at the end. Fails with an error if [param track] is [code]null[/code], is already in this sequence, or [param position] is out of range.
+				Inserts [param track] at [param position] in [member tracks]. The default of [code]-1[/code] appends it at the end. Fails with an error if [param track] is [code]null[/code], is already in this sequence, or [param position] is out of range, and if one of its [SequenceSubSequenceClip]s plays this sequence, directly or through other sequences, which would create a cycle.
 			</description>
 		</method>
 		<method name="get_track" qualifiers="const">
@@ -57,7 +57,7 @@
 			The length of the sequence in seconds. Playback ends, or loops, when it reaches this time. Values below [code]0.001[/code] are clamped to [code]0.001[/code].
 		</member>
 		<member name="tracks" type="SequenceTrack[]" setter="set_tracks" getter="get_tracks" default="[]">
-			The tracks of the sequence, in evaluation order. Entries that are [code]null[/code] or appear more than once are skipped with an error.
+			The tracks of the sequence, in evaluation order. Entries that are [code]null[/code] or appear more than once are skipped with an error. If one of the tracks would create a cycle (see [method add_track]), the whole assignment is rejected with an error and the current tracks are kept.
 		</member>
 	</members>
 </class>

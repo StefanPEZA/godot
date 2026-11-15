@@ -46,6 +46,9 @@ class SequenceTrack : public Resource {
 
 	void _clip_changed();
 	void _sort_clips();
+	// Whether adding `p_clip` would close a loop: it is a sub-sequence clip whose sequence
+	// holds this track, directly or through other sequences.
+	bool _closes_cycle(const SequenceClip *p_clip) const;
 
 protected:
 	// Sorted by start. Subclasses read it directly so evaluation does no refcounting.
@@ -67,7 +70,9 @@ public:
 	void set_enabled(bool p_enabled);
 	bool is_enabled() const;
 
-	// Returns the index the clip was inserted at, or -1 if it was rejected.
+	// Returns the index the clip was inserted at, or -1 if it was rejected: null, already here,
+	// of a type this track does not accept, or a sub-sequence clip whose sequence holds this
+	// track (directly or through other sequences), which would create a cycle.
 	int add_clip(const Ref<SequenceClip> &p_clip);
 	void remove_clip(int p_index);
 	int get_clip_count() const;
@@ -76,6 +81,10 @@ public:
 	// Binary search. A clip covers `[start, end)`. Returns -1 if none does; if two clips
 	// overlap at the time, returns the later-starting one. Does not allocate.
 	int find_clip_at(double p_time) const;
+	// Binary search. The last clip that starts at or before `p_time`, whether it still covers
+	// the time or has ended, or -1. Since clips never contain one another, no earlier clip ends
+	// later. Does not allocate.
+	int find_last_started_clip(double p_time) const;
 
 	// Whether a clip spanning `[p_start, p_start + p_duration)` fits in the track. The clip at
 	// `p_ignore_index` (the one being moved or trimmed, or -1 for a new clip) is not counted.
@@ -96,6 +105,8 @@ public:
 	// clips, its blend_out.
 	Ref<SequenceClip> split_clip(int p_index, double p_time);
 
+	// Rejected as a whole, keeping the current clips, if one of them would create a cycle (see
+	// add_clip()). Null, repeated and wrong-type entries are skipped with an error.
 	void set_clips(const TypedArray<SequenceClip> &p_clips);
 	TypedArray<SequenceClip> get_clips() const;
 };
@@ -170,13 +181,17 @@ class SequenceEventTrack : public SequenceTrack {
 
 	Vector<Key> keys;
 
+	// The form `args` are stored in: a read-only deep copy.
+	static Array _own_args(const Array &p_args);
+
 protected:
 	static void _bind_methods();
 	void _validate_property(PropertyInfo &p_property) const;
 	virtual bool _accepts_clip(const Ref<SequenceClip> &p_clip) const override;
 
 public:
-	// Returns the index the key was inserted at.
+	// Returns the index the key was inserted at. The track stores a read-only deep copy of
+	// `p_args` (set_keys() too): get_key_args() and the `event` signal hand out that copy.
 	int add_key(double p_time, const StringName &p_name, const Array &p_args = Array());
 	void remove_key(int p_index);
 	int get_key_count() const;

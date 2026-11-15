@@ -30,10 +30,17 @@
 
 #include "sequence_track.h"
 
+#include "sequence.h"
+
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
 
 // SequenceTrack
+
+bool SequenceTrack::_closes_cycle(const SequenceClip *p_clip) const {
+	const SequenceSubSequenceClip *sub_clip = Object::cast_to<SequenceSubSequenceClip>(p_clip);
+	return sub_clip && sub_clip->get_sequence().is_valid() && sub_clip->get_sequence()->can_reach_track(this);
+}
 
 void SequenceTrack::_clip_changed() {
 	_sort_clips();
@@ -83,6 +90,7 @@ int SequenceTrack::add_clip(const Ref<SequenceClip> &p_clip) {
 	ERR_FAIL_COND_V(p_clip.is_null(), -1);
 	ERR_FAIL_COND_V_MSG(!_accepts_clip(p_clip), -1, vformat("%s does not accept clips of type %s.", get_class(), p_clip->get_class()));
 	ERR_FAIL_COND_V_MSG(clips.has(p_clip), -1, "The clip is already in this track.");
+	ERR_FAIL_COND_V_MSG(_closes_cycle(p_clip.ptr()), -1, "Cannot add a sub-sequence clip whose sequence plays this track's sequence (directly or through other sequences): it would create a cycle.");
 
 	// Insert after every clip that starts at or before the new one (stable for equal starts).
 	const double start = p_clip->get_start();
@@ -112,8 +120,7 @@ Ref<SequenceClip> SequenceTrack::get_clip(int p_index) const {
 	return clips[p_index];
 }
 
-int SequenceTrack::find_clip_at(double p_time) const {
-	// Find the last clip that starts at or before the time.
+int SequenceTrack::find_last_started_clip(double p_time) const {
 	int low = 0;
 	int high = clips.size();
 	while (low < high) {
@@ -124,7 +131,11 @@ int SequenceTrack::find_clip_at(double p_time) const {
 			high = mid;
 		}
 	}
-	const int index = low - 1;
+	return low - 1;
+}
+
+int SequenceTrack::find_clip_at(double p_time) const {
+	const int index = find_last_started_clip(p_time);
 	// Overlapping clips never contain one another, so no earlier clip can outlast this one.
 	if (index >= 0 && p_time < clips[index]->get_end()) {
 		return index;
@@ -228,6 +239,13 @@ Ref<SequenceClip> SequenceTrack::split_clip(int p_index, double p_time) {
 }
 
 void SequenceTrack::set_clips(const TypedArray<SequenceClip> &p_clips) {
+	// Checked before anything changes, so a refused list keeps the current clips (as the
+	// Inspector expects when it assigns an edited copy).
+	for (int i = 0; i < p_clips.size(); i++) {
+		const Ref<SequenceClip> clip = p_clips[i];
+		ERR_FAIL_COND_MSG(clip.is_valid() && _closes_cycle(clip.ptr()), vformat("Cannot set the clips: the sequence of clip %d plays this track's sequence (directly or through other sequences), which would create a cycle.", i));
+	}
+
 	for (const Ref<SequenceClip> &clip : clips) {
 		clip->disconnect_changed(callable_mp(this, &SequenceTrack::_clip_changed));
 	}
@@ -383,11 +401,20 @@ bool SequenceEventTrack::_accepts_clip(const Ref<SequenceClip> &p_clip) const {
 	return false;
 }
 
+Array SequenceEventTrack::_own_args(const Array &p_args) {
+	// A deep copy, so nothing outside the track (the caller, the Inspector, the undo history)
+	// shares it; read-only, so a handler of SequencePlayer's `event` cannot change it either.
+	// The copy is made here, at edit time, so emitting the stored array allocates nothing.
+	Array args = p_args.duplicate(true);
+	args.make_read_only();
+	return args;
+}
+
 int SequenceEventTrack::add_key(double p_time, const StringName &p_name, const Array &p_args) {
 	Key key;
 	key.time = MAX(p_time, 0.0);
 	key.name = p_name;
-	key.args = p_args;
+	key.args = _own_args(p_args);
 
 	// Insert after every key at or before the new time (stable for equal times).
 	int index = keys.size();
@@ -451,9 +478,7 @@ void SequenceEventTrack::set_keys(const Array &p_keys) {
 		key.time = MAX(double(dict.get("time", 0.0)), 0.0);
 		key.name = dict.get("name", StringName());
 		const Variant args = dict.get("args", Array());
-		if (args.get_type() == Variant::ARRAY) {
-			key.args = args;
-		}
+		key.args = _own_args(args.get_type() == Variant::ARRAY ? Array(args) : Array());
 
 		int index = keys.size();
 		while (index > 0 && keys[index - 1].time > key.time) {

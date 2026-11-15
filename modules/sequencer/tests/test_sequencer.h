@@ -531,24 +531,15 @@ TEST_CASE("[Sequencer] Event range, snapping, cycles") {
 	track_a->add_clip(a_to_b);
 
 	CHECK_FALSE(a->has_cycle()); // A -> B only.
+	CHECK_FALSE(b->has_cycle());
 
+	// Closing the loop is refused (see "Sub-sequence cycles are rejected at assignment").
 	b_to_a->set_sequence(a);
-	track_b->add_clip(b_to_a);
-	CHECK(a->has_cycle()); // A -> B -> A.
-	CHECK(b->has_cycle());
-
-	// Break the reference cycles so the resources are freed.
-	track_a->remove_clip(0);
-	track_b->remove_clip(0);
+	ERR_PRINT_OFF;
+	CHECK(track_b->add_clip(b_to_a) == -1);
+	ERR_PRINT_ON;
 	CHECK_FALSE(a->has_cycle());
-
-	// Self-reference.
-	Ref<SequenceSubSequenceClip> self_clip;
-	self_clip.instantiate();
-	self_clip->set_sequence(a);
-	track_a->add_clip(self_clip);
-	CHECK(a->has_cycle());
-	track_a->remove_clip(0);
+	CHECK_FALSE(b->has_cycle());
 }
 
 static Ref<Animation> _make_track_animation(const NodePath &p_path, double p_from, double p_to) {
@@ -935,7 +926,7 @@ TEST_CASE("[SceneTree][Sequencer] Transport") {
 	memdelete(player);
 }
 
-TEST_CASE("[SceneTree][Sequencer] Rejects null and cyclic sequences") {
+TEST_CASE("[SceneTree][Sequencer] Rejects a null sequence; a cycle never reaches the player") {
 	Window *root = SceneTree::get_singleton()->get_root();
 
 	SequencePlayer *player = memnew(SequencePlayer);
@@ -947,7 +938,9 @@ TEST_CASE("[SceneTree][Sequencer] Rejects null and cyclic sequences") {
 	ERR_PRINT_ON;
 	CHECK_FALSE(player->is_playing());
 
-	// A sequence whose sub-sequence clip leads back to itself is refused.
+	// A sequence cannot be made to contain itself: the track that would close the loop is
+	// refused, so the sequence stays valid for the player. (The player's own cycle check only
+	// guards against data built some other way.)
 	Ref<Sequence> sequence;
 	sequence.instantiate();
 	Ref<SequenceSubSequenceTrack> track;
@@ -956,15 +949,16 @@ TEST_CASE("[SceneTree][Sequencer] Rejects null and cyclic sequences") {
 	clip.instantiate();
 	clip->set_sequence(sequence);
 	track->add_clip(clip);
-	sequence->add_track(track);
-	REQUIRE(sequence->has_cycle());
-
 	ERR_PRINT_OFF;
-	player->set_sequence(sequence);
+	sequence->add_track(track);
 	ERR_PRINT_ON;
-	CHECK(player->get_sequence().is_null());
+	CHECK(sequence->get_track_count() == 0);
+	CHECK_FALSE(sequence->has_cycle());
 
-	track->remove_clip(0); // Break the reference cycle so the resources are freed.
+	player->set_sequence(sequence);
+	CHECK(player->get_sequence() == sequence);
+	CHECK(player->get_configuration_warnings().is_empty());
+
 	memdelete(player);
 }
 
@@ -2199,6 +2193,160 @@ TEST_CASE("[SceneTree][Sequencer] Internal mixers take no part in reset on save"
 	memdelete(player);
 	memdelete(ap);
 	memdelete(target);
+}
+
+TEST_CASE("[Sequencer] Sub-sequence cycles are rejected at assignment") {
+	// A plays B: A -> B. `other` is unrelated.
+	Ref<Sequence> a = _make_sequence(4.0);
+	Ref<Sequence> b = _make_sequence(4.0);
+	Ref<Sequence> other = _make_sequence(4.0);
+	Ref<SequenceSubSequenceTrack> track_a;
+	track_a.instantiate();
+	Ref<SequenceSubSequenceTrack> track_b;
+	track_b.instantiate();
+	a->add_track(track_a);
+	b->add_track(track_b);
+	Ref<SequenceSubSequenceClip> a_to_b;
+	a_to_b.instantiate();
+	a_to_b->set_sequence(b);
+	REQUIRE(track_a->add_clip(a_to_b) == 0);
+
+	SUBCASE("SequenceSubSequenceClip.sequence") {
+		Ref<SequenceSubSequenceClip> clip_a;
+		clip_a.instantiate();
+		clip_a->set_sequence(other);
+		clip_a->set_start(2.0);
+		track_a->add_clip(clip_a);
+		Ref<SequenceSubSequenceClip> clip_b;
+		clip_b.instantiate();
+		clip_b->set_sequence(other);
+		track_b->add_clip(clip_b);
+
+		ERR_PRINT_OFF;
+		clip_a->set_sequence(a); // Direct: A -> A.
+		clip_b->set_sequence(a); // Indirect: A -> B -> A.
+		ERR_PRINT_ON;
+		CHECK(clip_a->get_sequence() == other);
+		CHECK(clip_b->get_sequence() == other);
+
+		// Not cycles.
+		clip_a->set_sequence(b);
+		CHECK(clip_a->get_sequence() == b);
+		clip_b->set_sequence(Ref<Sequence>());
+		CHECK(clip_b->get_sequence().is_null());
+	}
+
+	SUBCASE("SequenceTrack.add_clip and clips") {
+		Ref<SequenceSubSequenceClip> to_a;
+		to_a.instantiate();
+		to_a->set_sequence(a);
+		Ref<SequenceSubSequenceClip> to_other;
+		to_other.instantiate();
+		to_other->set_sequence(other);
+
+		ERR_PRINT_OFF;
+		CHECK(track_a->add_clip(to_a) == -1); // Direct.
+		CHECK(track_b->add_clip(to_a) == -1); // Indirect.
+		ERR_PRINT_ON;
+		CHECK(track_a->get_clip_count() == 1);
+		CHECK(track_b->get_clip_count() == 0);
+
+		// A clip list that would close a loop is refused as a whole.
+		TypedArray<SequenceClip> clips;
+		clips.push_back(to_other);
+		clips.push_back(to_a);
+		ERR_PRINT_OFF;
+		track_a->set_clips(clips);
+		track_b->set_clips(clips);
+		ERR_PRINT_ON;
+		REQUIRE(track_a->get_clip_count() == 1);
+		CHECK(track_a->get_clip(0) == a_to_b);
+		CHECK(track_b->get_clip_count() == 0);
+
+		// Not cycles.
+		CHECK(track_b->add_clip(to_other) == 0);
+		Ref<SequenceSubSequenceTrack> loose;
+		loose.instantiate();
+		CHECK(loose->add_clip(to_a) == 0);
+	}
+
+	SUBCASE("Sequence.add_track and tracks") {
+		Ref<SequenceSubSequenceTrack> to_a_track;
+		to_a_track.instantiate();
+		Ref<SequenceSubSequenceClip> to_a;
+		to_a.instantiate();
+		to_a->set_sequence(a);
+		to_a_track->add_clip(to_a);
+		Ref<SequenceEventTrack> events;
+		events.instantiate();
+
+		ERR_PRINT_OFF;
+		a->add_track(to_a_track); // Direct.
+		b->add_track(to_a_track); // Indirect.
+		ERR_PRINT_ON;
+		CHECK(a->get_track_count() == 1);
+		CHECK(b->get_track_count() == 1);
+
+		// A track list that would close a loop is refused as a whole.
+		TypedArray<SequenceTrack> tracks;
+		tracks.push_back(events);
+		tracks.push_back(to_a_track);
+		ERR_PRINT_OFF;
+		b->set_tracks(tracks);
+		ERR_PRINT_ON;
+		REQUIRE(b->get_track_count() == 1);
+		CHECK(b->get_track(0) == track_b);
+
+		// Not a cycle.
+		other->add_track(to_a_track);
+		CHECK(other->get_track_count() == 1);
+	}
+
+	CHECK_FALSE(a->has_cycle());
+	CHECK_FALSE(b->has_cycle());
+
+	// Break whatever the code under test let through, so the resources are freed.
+	track_a->set_clips(TypedArray<SequenceClip>());
+	track_b->set_clips(TypedArray<SequenceClip>());
+	a->set_tracks(TypedArray<SequenceTrack>());
+	b->set_tracks(TypedArray<SequenceTrack>());
+	other->set_tracks(TypedArray<SequenceTrack>());
+}
+
+TEST_CASE("[Sequencer] Event key arguments are stored as read-only copies") {
+	Ref<SequenceEventTrack> events;
+	events.instantiate();
+
+	Array args;
+	args.push_back(1);
+	events->add_key(1.0, "a", args);
+	args.push_back(2);
+	CHECK(events->get_key_args(0).size() == 1);
+	CHECK(events->get_key_args(0).is_read_only());
+	CHECK_FALSE(args.is_read_only());
+
+	// The storage form too.
+	Array key_args;
+	key_args.push_back("x");
+	Dictionary key;
+	key["time"] = 2.0;
+	key["name"] = "b";
+	key["args"] = key_args;
+	Array keys;
+	keys.push_back(key);
+	events->set_keys(keys);
+	key_args.push_back("y");
+	REQUIRE(events->get_key_count() == 1);
+	CHECK(events->get_key_args(0).size() == 1);
+	CHECK(events->get_key_args(0).is_read_only());
+
+	// A copy of the storage form can be edited and assigned back, as the editor does.
+	Array copy = events->get_keys();
+	Dictionary copied_key = copy[0];
+	copied_key["time"] = 3.0;
+	events->set_keys(copy);
+	CHECK(events->get_key_time(0) == doctest::Approx(3.0));
+	CHECK(events->get_key_args(0).size() == 1);
 }
 
 } // namespace TestSequencer

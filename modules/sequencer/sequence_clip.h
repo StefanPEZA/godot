@@ -147,6 +147,8 @@ protected:
 	static void _bind_methods();
 
 public:
+	// A sequence that plays the sequence holding this clip (directly or through other
+	// sequences) is rejected with an error, keeping the current one: it would create a cycle.
 	void set_sequence(const Ref<Sequence> &p_sequence);
 	Ref<Sequence> get_sequence() const;
 

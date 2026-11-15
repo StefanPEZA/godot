@@ -42,6 +42,9 @@ class Sequence : public Resource {
 	Vector<Ref<SequenceTrack>> tracks;
 
 	void _track_changed();
+	// Whether adding `p_track` would close a loop: one of its sub-sequence clips plays this
+	// sequence, directly or through other sequences.
+	bool _closes_cycle(const SequenceTrack *p_track) const;
 
 protected:
 	static void _bind_methods();
@@ -53,7 +56,9 @@ public:
 	void set_frame_rate(double p_frame_rate);
 	double get_frame_rate() const;
 
-	// A position of -1 (or past the end) appends.
+	// A position of -1 appends; any other position must be in `[0, track count]`. A track
+	// whose sub-sequence clips play this sequence (directly or through other sequences) is
+	// rejected with an error, as it would create a cycle.
 	void add_track(const Ref<SequenceTrack> &p_track, int p_position = -1);
 	void remove_track(int p_index);
 	void move_track(int p_from, int p_to);
@@ -64,9 +69,20 @@ public:
 	double snap_time(double p_time) const;
 
 	// Whether a sub-sequence clip, directly or through other sequences, leads back to this
-	// sequence (or into a cycle elsewhere).
+	// sequence (or into a cycle elsewhere). The mutators refuse to create one (see the
+	// can_reach_*() methods), so only data built some other way can have one.
 	bool has_cycle() const;
 
+	// Whether this sequence, or a sequence it plays through its sub-sequence clips (directly or
+	// further down), is `p_sequence`, holds `p_track` or holds `p_clip`. Used by the mutators of
+	// sequences, tracks and sub-sequence clips to reject cycles when they are being created.
+	// Allocates; never used during evaluation.
+	bool can_reach_sequence(const Sequence *p_sequence) const;
+	bool can_reach_track(const SequenceTrack *p_track) const;
+	bool can_reach_clip(const SequenceClip *p_clip) const;
+
+	// Rejected as a whole, keeping the current tracks, if one of them would create a cycle (see
+	// add_track()). Null and repeated entries are skipped with an error.
 	void set_tracks(const TypedArray<SequenceTrack> &p_tracks);
 	TypedArray<SequenceTrack> get_tracks() const;
 };
