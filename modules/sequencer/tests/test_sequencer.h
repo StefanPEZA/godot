@@ -2722,6 +2722,232 @@ TEST_CASE("[Sequencer] Event key arguments are stored as read-only copies") {
 	events->set_keys(copy);
 	CHECK(events->get_key_time(0) == doctest::Approx(3.0));
 	CHECK(events->get_key_args(0).size() == 1);
+
+	// Nested arrays and dictionaries are read-only copies too.
+	Array inner;
+	inner.push_back(1);
+	Dictionary dict;
+	dict["list"] = inner;
+	Array nested;
+	nested.push_back(inner);
+	nested.push_back(dict);
+	events->add_key(4.0, "nested", nested);
+	REQUIRE(events->get_key_count() == 2);
+	const Array stored = events->get_key_args(1);
+	REQUIRE(stored.size() == 2);
+	const Array stored_inner = stored[0];
+	const Dictionary stored_dict = stored[1];
+	const Array stored_dict_list = stored_dict["list"];
+	CHECK(stored_inner.is_read_only());
+	CHECK(stored_dict.is_read_only());
+	CHECK(stored_dict_list.is_read_only());
+	CHECK_FALSE(inner.is_read_only());
+	CHECK_FALSE(dict.is_read_only());
+	inner.push_back(2);
+	CHECK(stored_inner.size() == 1);
 }
+
+TEST_CASE("[SceneTree][Sequencer] quit_on_finish restores when a finished handler keeps the run going") {
+	Window *root = SceneTree::get_singleton()->get_root();
+
+	Camera2D *cam_prev = _make_camera_2d("cam_prev");
+	Camera2D *cam_a = _make_camera_2d("cam_a");
+	cam_prev->make_current();
+	Node2D *target = memnew(Node2D);
+	target->set_name("target");
+	root->add_child(target);
+	AnimationPlayer *ap = _make_source("ap", _make_x_library());
+	root->add_child(ap);
+
+	Ref<SequenceCameraCutTrack> cuts;
+	cuts.instantiate();
+	cuts->add_clip(_make_cut_clip(NodePath("cam_a"), 0.0, 2.0));
+	Ref<Sequence> sequence = _make_sequence(2.0);
+	sequence->add_track(cuts);
+	sequence->add_track(_make_animation_track(NodePath("ap"), "a", 0.0, 1.0));
+	SequencePlayer *player = _make_player(sequence);
+	player->set_quit_on_finish(true);
+	root->add_child(player);
+
+	// The handler seeks without playing: the run does not end, so the state is restored.
+	SequencerEventLog *log = memnew(SequencerEventLog);
+	log->player = player;
+	log->action = SequencerEventLog::ACTION_SEEK;
+	log->action_time = 1.0;
+	player->connect(SNAME("finished"), callable_mp(log, &SequencerEventLog::on_signal));
+
+	player->play(0.0);
+	player->advance(5.0);
+	CHECK_FALSE(player->is_playing());
+	CHECK(player->get_current_time() == doctest::Approx(1.0));
+	CHECK(cam_prev->is_current());
+	CHECK(ap->is_active());
+
+	memdelete(player);
+	memdelete(log);
+	memdelete(ap);
+	memdelete(target);
+	memdelete(cam_a);
+	memdelete(cam_prev);
+}
+
+TEST_CASE("[SceneTree][Sequencer] The previous camera comes back when the cut camera is gone") {
+	Window *root = SceneTree::get_singleton()->get_root();
+
+	// An enabled Camera2D earlier in the camera group than cam_prev: the one the engine falls back
+	// to when the current camera leaves.
+	Camera2D *cam_other = _make_camera_2d("cam_other");
+	Camera2D *cam_prev = _make_camera_2d("cam_prev");
+	cam_prev->make_current();
+
+	Ref<SequenceCameraCutTrack> cuts;
+	cuts.instantiate();
+	cuts->add_clip(_make_cut_clip(NodePath("cam_a"), 0.0, 4.0));
+	Ref<Sequence> sequence = _make_sequence(4.0);
+	sequence->add_track(cuts);
+
+	SUBCASE("Removed from the tree") {
+		SequencePlayer *player = _make_player(sequence);
+		root->add_child(player);
+		Camera2D *cam_a = _make_camera_2d("cam_a"); // After the player.
+		player->play(0.0);
+		CHECK(cam_a->is_current());
+		root->remove_child(cam_a);
+		CHECK(cam_other->is_current()); // The engine's fallback.
+		player->stop();
+		CHECK(cam_prev->is_current());
+		memdelete(player);
+		memdelete(cam_a);
+	}
+
+	SUBCASE("Freed") {
+		SequencePlayer *player = _make_player(sequence);
+		root->add_child(player);
+		Camera2D *cam_a = _make_camera_2d("cam_a");
+		player->play(0.0);
+		CHECK(cam_a->is_current());
+		memdelete(cam_a);
+		player->stop();
+		CHECK(cam_prev->is_current());
+		memdelete(player);
+	}
+
+	SUBCASE("Its scene leaves the tree") {
+		// The cameras come after the player, so they leave the tree before it does.
+		Node *scene = memnew(Node);
+		scene->set_name("scene");
+		root->add_child(scene);
+		SequencePlayer *player = _make_player(sequence);
+		scene->add_child(player);
+		Camera2D *cam_a = memnew(Camera2D);
+		cam_a->set_name("cam_a");
+		scene->add_child(cam_a);
+		player->play(0.0);
+		CHECK(cam_a->is_current());
+		root->remove_child(scene);
+		CHECK(cam_prev->is_current());
+		memdelete(scene);
+	}
+
+	SUBCASE("Not taken from another running player") {
+		Camera2D *cam_b = _make_camera_2d("cam_b");
+		Ref<SequenceCameraCutTrack> cuts_b;
+		cuts_b.instantiate();
+		cuts_b->add_clip(_make_cut_clip(NodePath("cam_b"), 0.0, 4.0));
+		Ref<Sequence> sequence_b = _make_sequence(4.0);
+		sequence_b->add_track(cuts_b);
+		SequencePlayer *first = _make_player(sequence);
+		root->add_child(first);
+		SequencePlayer *second = _make_player(sequence_b);
+		root->add_child(second);
+		Camera2D *cam_a = _make_camera_2d("cam_a");
+
+		first->play(0.0);
+		second->play(0.0);
+		CHECK(cam_b->is_current());
+		root->remove_child(cam_a);
+		first->stop();
+		CHECK(cam_b->is_current()); // Still the second player's.
+		second->stop();
+		CHECK(cam_prev->is_current());
+
+		memdelete(second);
+		memdelete(first);
+		memdelete(cam_a);
+		memdelete(cam_b);
+	}
+
+	memdelete(cam_prev);
+	memdelete(cam_other);
+}
+
+#ifndef _3D_DISABLED
+TEST_CASE("[SceneTree][Sequencer] The previous Camera3D comes back when the cut camera is gone") {
+	Window *root = SceneTree::get_singleton()->get_root();
+
+	// Another camera the engine may fall back to when the current one leaves.
+	Camera3D *other = memnew(Camera3D);
+	other->set_name("other");
+	root->add_child(other);
+	Camera3D *previous = memnew(Camera3D);
+	previous->set_name("previous");
+	root->add_child(previous);
+	previous->make_current();
+
+	Ref<SequenceCameraCutTrack> cuts;
+	cuts.instantiate();
+	cuts->add_clip(_make_cut_clip(NodePath("cam_a"), 0.0, 4.0));
+	Ref<Sequence> sequence = _make_sequence(4.0);
+	sequence->add_track(cuts);
+
+	SUBCASE("Removed from the tree") {
+		SequencePlayer *player = _make_player(sequence);
+		root->add_child(player);
+		Camera3D *cam_a = memnew(Camera3D);
+		cam_a->set_name("cam_a");
+		root->add_child(cam_a);
+		player->play(0.0);
+		CHECK(root->get_camera_3d() == cam_a);
+		root->remove_child(cam_a);
+		player->stop();
+		CHECK(root->get_camera_3d() == previous);
+		memdelete(player);
+		memdelete(cam_a);
+	}
+
+	SUBCASE("Freed") {
+		SequencePlayer *player = _make_player(sequence);
+		root->add_child(player);
+		Camera3D *cam_a = memnew(Camera3D);
+		cam_a->set_name("cam_a");
+		root->add_child(cam_a);
+		player->play(0.0);
+		CHECK(root->get_camera_3d() == cam_a);
+		memdelete(cam_a);
+		player->stop();
+		CHECK(root->get_camera_3d() == previous);
+		memdelete(player);
+	}
+
+	SUBCASE("Its scene leaves the tree") {
+		Node *scene = memnew(Node);
+		scene->set_name("scene");
+		root->add_child(scene);
+		SequencePlayer *player = _make_player(sequence);
+		scene->add_child(player);
+		Camera3D *cam_a = memnew(Camera3D);
+		cam_a->set_name("cam_a");
+		scene->add_child(cam_a);
+		player->play(0.0);
+		CHECK(root->get_camera_3d() == cam_a);
+		root->remove_child(scene);
+		CHECK(root->get_camera_3d() == previous);
+		memdelete(scene);
+	}
+
+	memdelete(previous);
+	memdelete(other);
+}
+#endif // _3D_DISABLED
 
 } // namespace TestSequencer

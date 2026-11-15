@@ -401,12 +401,37 @@ bool SequenceEventTrack::_accepts_clip(const Ref<SequenceClip> &p_clip) const {
 	return false;
 }
 
+// Makes the arrays and dictionaries in `p_value` read-only, nested ones included. `p_depth`
+// bounds a pathological nesting (Array::duplicate() bounds it the same way).
+static void _make_read_only_deep(const Variant &p_value, int p_depth = 0) {
+	if (p_depth > 64) {
+		return;
+	}
+	if (p_value.get_type() == Variant::ARRAY) {
+		Array array = p_value; // Shares the data: the original becomes read-only.
+		for (int i = 0; i < array.size(); i++) {
+			_make_read_only_deep(array[i], p_depth + 1);
+		}
+		array.make_read_only();
+	} else if (p_value.get_type() == Variant::DICTIONARY) {
+		Dictionary dictionary = p_value;
+		const Array keys = dictionary.keys();
+		const Array values = dictionary.values();
+		for (int i = 0; i < keys.size(); i++) {
+			_make_read_only_deep(keys[i], p_depth + 1);
+			_make_read_only_deep(values[i], p_depth + 1);
+		}
+		dictionary.make_read_only();
+	}
+}
+
 Array SequenceEventTrack::_own_args(const Array &p_args) {
 	// A deep copy, so nothing outside the track (the caller, the Inspector, the undo history)
-	// shares it; read-only, so a handler of SequencePlayer's `event` cannot change it either.
-	// The copy is made here, at edit time, so emitting the stored array allocates nothing.
-	Array args = p_args.duplicate(true);
-	args.make_read_only();
+	// shares it; read-only down to the nested arrays and dictionaries, so a handler of
+	// SequencePlayer's `event` cannot change it either. The copy is made here, at edit time, so
+	// emitting the stored array allocates nothing.
+	const Array args = p_args.duplicate(true);
+	_make_read_only_deep(args);
 	return args;
 }
 

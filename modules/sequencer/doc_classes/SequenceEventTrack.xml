@@ -19,14 +19,14 @@
 			<param index="2" name="args" type="Array" default="[]" />
 			<description>
 				Adds a key at [param time] (in seconds, clamped to be at least [code]0.0[/code]) that emits [param name] with [param args]. Returns the index the key was inserted at, which is its position in time order.
-				The track stores a deep copy of [param args], made read-only: changing [param args] afterwards does not change the key, and the arrays returned by [method get_key_args] and passed to [signal SequencePlayer.event] cannot be modified.
+				The track stores a deep copy of [param args], made read-only together with the arrays and dictionaries nested in it: changing [param args] afterwards does not change the key, and the arrays returned by [method get_key_args] and passed to [signal SequencePlayer.event] cannot be modified, at any level.
 			</description>
 		</method>
 		<method name="get_key_args" qualifiers="const">
 			<return type="Array" />
 			<param index="0" name="index" type="int" />
 			<description>
-				Returns the arguments of the key at [param index], or an empty array if the index is out of range. The returned array is read-only; use [method Array.duplicate] to get an editable copy.
+				Returns the arguments of the key at [param index], or an empty array if the index is out of range. The returned array is read-only, including the arrays and dictionaries nested in it; use [method Array.duplicate] (with [code]deep[/code] set to [code]true[/code] for the nested ones) to get an editable copy.
 			</description>
 		</method>
 		<method name="get_key_count" qualifiers="const">
@@ -59,7 +59,7 @@
 	</methods>
 	<members>
 		<member name="keys" type="Array" setter="set_keys" getter="get_keys" default="[]">
-			The keys of the track as an array of dictionaries, each with a [code]"time"[/code] ([float], in seconds), a [code]"name"[/code] ([StringName]) and an [code]"args"[/code] ([Array]) entry. This is the storage form; use [method add_key] to add keys one at a time. Setting it sorts the keys by time and skips entries that are not dictionaries with an error. As with [method add_key], the track stores read-only deep copies of the [code]"args"[/code] arrays.
+			The keys of the track as an array of dictionaries, each with a [code]"time"[/code] ([float], in seconds), a [code]"name"[/code] ([StringName]) and an [code]"args"[/code] ([Array]) entry. This is the storage form; use [method add_key] to add keys one at a time. Setting it sorts the keys by time and skips entries that are not dictionaries with an error. As with [method add_key], the track stores deep copies of the [code]"args"[/code] arrays, read-only at every level.
 		</member>
 	</members>
 </class>

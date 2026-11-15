@@ -190,12 +190,23 @@ void SequencePlayer::restore_scene_state() {
 		});
 	}
 
-	// Cameras. The viewport is given back only while this player's last cut is still current:
-	// otherwise another player (or the game) made a camera current since, and keeps it.
+	// Cameras. The viewport is given back while this player's last cut is still current:
+	// otherwise another player (or the game) made a camera current since, and keeps it. A cut
+	// camera that left the tree or was freed (e.g. its scene is being freed: the cameras after
+	// the player leave first) still counts as this player's: the engine fell back to an arbitrary
+	// camera, so the previous one is put back, unless the viewport now shows another running
+	// player's cut.
 	if (restore_2d) {
 		Camera2D *last = ObjectDB::get_instance<Camera2D>(last_2d);
-		if (last && last->is_inside_tree() && last->is_current()) {
-			Camera2D *previous = ObjectDB::get_instance<Camera2D>(previous_2d);
+		Camera2D *previous = ObjectDB::get_instance<Camera2D>(previous_2d);
+		bool owns_viewport = false;
+		if (last && last->is_inside_tree()) {
+			owns_viewport = last->is_current();
+		} else if (previous && previous->is_inside_tree()) {
+			const Camera2D *current = previous->get_viewport()->get_camera_2d();
+			owns_viewport = !current || !_is_cut_of_other_player(current->get_instance_id());
+		}
+		if (owns_viewport) {
 			if (previous) {
 				if (previous->is_inside_tree() && previous->is_enabled() && !previous->is_current()) {
 					previous->make_current();
@@ -213,11 +224,18 @@ void SequencePlayer::restore_scene_state() {
 		const auto is_viewport_camera = [](const Camera3D *p_camera) {
 			return p_camera && p_camera->is_inside_tree() && p_camera->get_viewport()->get_camera_3d() == p_camera;
 		};
-		const bool owns_viewport = is_viewport_camera(ObjectDB::get_instance<Camera3D>(last_3d));
+		const Camera3D *last = ObjectDB::get_instance<Camera3D>(last_3d);
 		// A previous camera whose own `current` flag was false (possible only in the edited
 		// scene, where is_current() reads the flag) is not made current: that would set the
 		// flag, which is saved with the scene.
 		Camera3D *previous = ObjectDB::get_instance<Camera3D>(previous_3d);
+		bool owns_viewport = false;
+		if (last && last->is_inside_tree()) {
+			owns_viewport = is_viewport_camera(last);
+		} else if (previous && previous->is_inside_tree()) {
+			const Camera3D *current = previous->get_viewport()->get_camera_3d();
+			owns_viewport = !current || !_is_cut_of_other_player(current->get_instance_id());
+		}
 		if (owns_viewport && previous && previous->is_inside_tree() && previous_3d_was_current) {
 			previous->make_current();
 		}
@@ -316,6 +334,27 @@ void SequencePlayer::_hold_cameras() {
 		camera_holders = memnew(LocalVector<ObjectID>);
 	}
 	camera_holders->push_back(get_instance_id());
+}
+
+bool SequencePlayer::_is_cut_of_other_player(ObjectID p_camera) const {
+	if (!camera_holders) {
+		return false;
+	}
+	for (const ObjectID &id : *camera_holders) {
+		const SequencePlayer *other = ObjectDB::get_instance<SequencePlayer>(id);
+		if (!other || other == this) {
+			continue;
+		}
+		if (other->saved_camera_2d && other->last_camera_2d == p_camera) {
+			return true;
+		}
+#ifndef _3D_DISABLED
+		if (other->saved_camera_3d && other->last_camera_3d == p_camera) {
+			return true;
+		}
+#endif // _3D_DISABLED
+	}
+	return false;
 }
 
 void SequencePlayer::_release_cameras() {
@@ -1528,13 +1567,17 @@ void SequencePlayer::advance(double p_delta) {
 		}
 	}
 	if (!editor) {
-		if (!_emit_checked(SNAME("finished"))) {
-			return; // A handler restarted, sought or freed the player: do not quit.
+		// A handler that restarted, sought or freed the player cancels the quit.
+		const bool unchanged = _emit_checked(SNAME("finished"));
+		if (!ObjectDB::get_instance(self)) {
+			return;
 		}
-		if (quit_on_finish && !playing && is_inside_tree()) {
+		if (unchanged && quit_on_finish && !playing && is_inside_tree()) {
 			get_tree()->quit();
-		} else if (quitting) {
-			restore_scene_state(); // A handler turned quit_on_finish off: a normal end after all.
+		} else if (quitting && !playing) {
+			// The run goes on after all (a handler sought, stopped or turned quit_on_finish off):
+			// a normal end, so the state is restored. A handler that played again keeps it.
+			restore_scene_state();
 		}
 	}
 }

@@ -276,6 +276,8 @@ private:
 	// Adds or removes this player in `camera_holders`.
 	void _hold_cameras();
 	void _release_cameras();
+	// Whether `p_camera` is the last cut camera of another player that has not restored yet.
+	bool _is_cut_of_other_player(ObjectID p_camera) const;
 
 	// Applies the scene state of one sequence for the step `(p_prev, p_time]` (local times) and
 	// recurses into active sub-sequence clips with the same root node: the child's time is
@@ -399,7 +401,9 @@ public:
 	// Undoes the scene changes playback made outside animated properties: if this player's last
 	// cut camera is still current, makes the camera that was current before the first cut
 	// current again (or, if none was, releases the cut camera); if another player or the game
-	// made another camera current since, leaves it. Either way, a player that recorded this
+	// made another camera current since, leaves it. A last cut camera that left the tree or was
+	// freed counts as still current (the engine fell back to an arbitrary camera), unless the
+	// viewport now shows the cut camera of another player that has not restored yet. Either way, a player that recorded this
 	// player's cut camera as its own previous one takes this player's previous camera instead,
 	// so the players can stop in any order. Camera3D cameras also get their own `current` flag
 	// back. Stops the streams this player started and gives those audio players back their

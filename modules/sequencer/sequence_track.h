@@ -181,7 +181,8 @@ class SequenceEventTrack : public SequenceTrack {
 
 	Vector<Key> keys;
 
-	// The form `args` are stored in: a read-only deep copy.
+	// The form `args` are stored in: a deep copy, read-only at every level (nested arrays and
+	// dictionaries too).
 	static Array _own_args(const Array &p_args);
 
 protected:
