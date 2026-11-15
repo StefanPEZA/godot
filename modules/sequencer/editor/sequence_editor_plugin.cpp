@@ -284,6 +284,31 @@ void SequenceEditor::_update_visibility() {
 
 void SequenceEditor::_sequence_changed() {
 	_queue_refresh();
+	// A paused preview shows the sequence at the playhead: pose the scene again after an edit
+	// (timeline, Inspector, undo). Playback evaluates every frame anyway.
+	const SequencePlayer *player = _get_player();
+	if (previewing && player && !player->is_playing()) {
+		_queue_repose_preview();
+	}
+}
+
+void SequenceEditor::_queue_repose_preview() {
+	if (repose_queued) {
+		return;
+	}
+	repose_queued = true;
+	// Deferred and coalesced: edits arrive in bursts (e.g. while dragging a clip), and `changed`
+	// is emitted while an undo/redo action is applied.
+	callable_mp(this, &SequenceEditor::_repose_preview).call_deferred();
+}
+
+void SequenceEditor::_repose_preview() {
+	repose_queued = false;
+	const SequencePlayer *player = _get_player();
+	if (!player || !previewing || player->is_playing() || sequence.is_null() || !is_visible_in_tree()) {
+		return; // The preview ended, resumed playing or moved to another player meanwhile.
+	}
+	preview_seek(player->get_current_time());
 }
 
 void SequenceEditor::_queue_refresh() {
@@ -802,6 +827,17 @@ void SequenceEditor::_notification(int p_what) {
 				return;
 			}
 			if (player->get_sequence() != sequence) {
+				if (player->get_sequence().is_null() && previewing) {
+					// The sequence was cleared (undo of "Create Sequence", the Inspector): there is
+					// nothing left to preview, so the scene gets its values back.
+					const ObjectID id = player->get_instance_id();
+					_end_preview(player);
+					player = ObjectDB::get_instance<SequencePlayer>(id);
+					if (!player) {
+						edit(nullptr); // Freed by user code.
+						return;
+					}
+				}
 				_set_sequence(player->get_sequence());
 			}
 			if (player->is_playing() && sequence.is_valid()) {

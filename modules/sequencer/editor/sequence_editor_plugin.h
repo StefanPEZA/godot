@@ -58,9 +58,10 @@ class VSeparator;
 // advances it every frame while it plays. Before every such evaluation the dock binds the
 // player and backs up each of its mixers that has no backup yet, so every animated value is
 // recorded before its first write. Ending the preview (Stop, the dock hidden, another node
-// edited, the scene saved) writes the backups back, then restore_scene_state() puts back the
-// cameras, audio players and source mixers, and playback stops. Nothing goes through the undo
-// history, so previewing never marks the scene as modified.
+// edited, the scene saved, the player's sequence cleared) writes the backups back, then
+// restore_scene_state() puts back the cameras, audio players and source mixers, and playback
+// stops. Nothing goes through the undo history, so previewing never marks the scene as
+// modified. While the preview is paused, an edit to the sequence poses the scene again.
 class SequenceEditor : public EditorDock {
 	GDCLASS(SequenceEditor, EditorDock);
 
@@ -99,6 +100,7 @@ private:
 
 	// Preview state (see the class comment).
 	bool previewing = false;
+	bool repose_queued = false; // See _queue_repose_preview().
 	LocalVector<PreviewBackup> preview_backups;
 	LocalVector<ObjectID> preview_mixers; // Scratch for _prepare_preview(), reused.
 
@@ -155,6 +157,10 @@ private:
 	void _end_preview(SequencePlayer *p_player);
 	// Poses the scene again after a save ended the preview (deferred from apply_changes()).
 	void _repose(ObjectID p_player, double p_time);
+	// Re-seeks a paused preview at the playhead once, deferred, after edits to the sequence
+	// (coalesced: one seek per burst of `changed`).
+	void _queue_repose_preview();
+	void _repose_preview();
 	void _update_cut_preview();
 
 	void _create_sequence_pressed();
