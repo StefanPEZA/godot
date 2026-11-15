@@ -37,6 +37,7 @@
 #include "sequence_track.h"
 
 #ifdef TOOLS_ENABLED
+#include "editor/sequence_cut_preview.h"
 #include "editor/sequence_editor_plugin.h"
 #include "editor/sequence_timeline.h"
 #endif
@@ -47,6 +48,7 @@ void initialize_sequencer_module(ModuleInitializationLevel p_level) {
 #ifdef TOOLS_ENABLED
 	if (p_level == MODULE_INITIALIZATION_LEVEL_EDITOR) {
 		GDREGISTER_INTERNAL_CLASS(SequenceTimeline);
+		GDREGISTER_INTERNAL_CLASS(SequenceCutPreview);
 		GDREGISTER_INTERNAL_CLASS(SequenceEditor);
 		GDREGISTER_INTERNAL_CLASS(SequenceEditorPlugin);
 		EditorPlugins::add_by_type<SequenceEditorPlugin>();

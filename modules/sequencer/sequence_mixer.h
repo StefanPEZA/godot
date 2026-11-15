@@ -89,5 +89,20 @@ public:
 	void push_instance(const StringName &p_animation, double p_time, double p_delta, real_t p_weight, bool p_seeked);
 	void apply();
 
+	// Editor preview (C++ only). The current scene values of every track apply() can write,
+	// which are the tracks of the mirrored animations: what make_backup() records, without
+	// requiring a RESET animation. Builds the track cache first, with the same pending updates
+	// apply() would make, so the backup covers the cache apply() uses. Empty if the cache
+	// cannot be built (apply() then writes nothing either). The backup holds copies, so it
+	// survives later cache rebuilds.
+	Ref<AnimatedValuesBackup> make_preview_backup();
+	// Writes a backup's values back to the scene. Works on any SequenceMixer, in the tree or not
+	// (only object IDs are used), so a backup outlives the mixer that made it. Unlike
+	// AnimationMixer::restore(), frees both this mixer's track cache and the applied copies.
+	void restore_preview_backup(const Ref<AnimatedValuesBackup> &p_backup);
+	// Whether the next apply() rebuilds the track cache, which may then hold tracks that a backup
+	// taken earlier does not cover (e.g. after a rebind re-mirrored the animations).
+	bool is_cache_stale() const;
+
 	SequenceMixer();
 };

@@ -363,6 +363,18 @@ public:
 	// until the next play() or rebind.
 	void restore_scene_state();
 
+	// Editor preview support (C++ only, not exposed to scripts).
+	// Rebinds now if the next evaluation would (bindings dirty or a mixer gone), so that
+	// get_mixers() returns the mixers it will apply. Does nothing outside the tree. Like any
+	// rebind, it can run user code.
+	void ensure_bound();
+	// Appends the instance IDs of the internal SequenceMixers of the current bind, one per
+	// source AnimationMixer.
+	void get_mixers(LocalVector<ObjectID> &r_mixers) const;
+	// The Camera2D or Camera3D the last cut made current, or null (no cut since the last
+	// restore_scene_state(), or the camera was freed).
+	Node *get_cut_camera() const;
+
 	void set_sequence(const Ref<Sequence> &p_sequence);
 	Ref<Sequence> get_sequence() const;
 

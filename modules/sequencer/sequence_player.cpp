@@ -873,6 +873,34 @@ bool SequencePlayer::_evaluate(double p_prev_time, double p_time, bool p_seeked,
 	return true;
 }
 
+void SequencePlayer::ensure_bound() {
+	if (!is_inside_tree() || sequence.is_null()) {
+		return;
+	}
+	if (!bindings_dirty) {
+		// As _evaluate(): bindings hold raw mixer pointers.
+		for (const KeyValue<ObjectID, ObjectID> &E : mixers) {
+			if (!ObjectDB::get_instance(E.value)) {
+				bindings_dirty = true;
+				break;
+			}
+		}
+	}
+	if (bindings_dirty) {
+		_rebind();
+	}
+}
+
+void SequencePlayer::get_mixers(LocalVector<ObjectID> &r_mixers) const {
+	for (const KeyValue<ObjectID, ObjectID> &E : mixers) {
+		r_mixers.push_back(E.value);
+	}
+}
+
+Node *SequencePlayer::get_cut_camera() const {
+	return ObjectDB::get_instance<Node>(cut_camera);
+}
+
 bool SequencePlayer::_make_camera_current(Node *p_camera) {
 	if (!p_camera->is_inside_tree()) {
 		return false;

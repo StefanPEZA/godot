@@ -250,6 +250,44 @@ void SequenceMixer::apply() {
 	pending.clear();
 }
 
+Ref<AnimatedValuesBackup> SequenceMixer::make_preview_backup() {
+	// As apply() does before blending, so the cache built below is the one apply() will use.
+	if (unlikely(root_pending)) {
+		_update_root_node();
+	}
+	if (unlikely(reset_dirty)) {
+		_fill_filtered_reset();
+	}
+
+	Ref<AnimatedValuesBackup> backup;
+	backup.instantiate();
+	// make_backup() minus the RESET instance: builds the cache if needed, then reads the current
+	// value of every cached track.
+	_blend_init();
+	if (cache_valid) {
+		_build_backup_track_cache();
+		backup->set_data(track_cache);
+	}
+	// _build_backup_track_cache() left the cached values as read, as make_backup() does; the next
+	// blend starts with _blend_init(), which resets them.
+	clear_animation_instances();
+	return backup;
+}
+
+void SequenceMixer::restore_preview_backup(const Ref<AnimatedValuesBackup> &p_backup) {
+	ERR_FAIL_COND(p_backup.is_null());
+	// Same steps as AnimationMixer::restore(), which assigns the copies over the live cache (and
+	// then drops them) without freeing either.
+	_clear_caches();
+	track_cache = p_backup->get_data();
+	_blend_apply();
+	_clear_caches(); // Frees the copies; the next blend rebuilds the cache.
+}
+
+bool SequenceMixer::is_cache_stale() const {
+	return !cache_valid || reset_dirty || root_pending;
+}
+
 SequenceMixer::SequenceMixer() {
 	set_callback_mode_process(ANIMATION_CALLBACK_MODE_PROCESS_MANUAL);
 	// Blend toward the default value (rest pose or RESET) when the total weight on a track

@@ -30,6 +30,8 @@
 
 #include "sequence_editor_plugin.h"
 
+#include "../sequence_mixer.h"
+#include "sequence_cut_preview.h"
 #include "sequence_timeline.h"
 
 #include "core/input/input_event.h"
@@ -42,6 +44,7 @@
 #include "editor/inspector/editor_inspector.h"
 #include "editor/settings/editor_command_palette.h"
 #include "editor/themes/editor_scale.h"
+#include "scene/animation/animation_player.h"
 #include "scene/gui/box_container.h"
 #include "scene/gui/button.h"
 #include "scene/gui/center_container.h"
@@ -52,6 +55,7 @@
 #include "scene/gui/menu_button.h"
 #include "scene/gui/popup_menu.h"
 #include "scene/gui/separator.h"
+#include "scene/resources/animation_library.h"
 
 // SequenceEditor
 
@@ -113,8 +117,9 @@ void SequenceEditor::edit(SequencePlayer *p_player) {
 	if (new_id == player_id) {
 		return;
 	}
-	if (SequencePlayer *current = _get_player()) {
-		_end_preview(current);
+	SequencePlayer *current = _get_player();
+	if (current || previewing) {
+		_end_preview(current); // `current` is null if it was freed; its backups are still written back.
 	}
 	player_id = new_id;
 	_set_sequence(p_player ? p_player->get_sequence() : Ref<Sequence>());
@@ -124,12 +129,132 @@ void SequenceEditor::edit(SequencePlayer *p_player) {
 	_update_transport();
 }
 
-void SequenceEditor::_end_preview(SequencePlayer *p_player) {
-	// The editor never advances the player by itself, but play() suspended its source mixers;
-	// stop() gives them back. Task 8 restores the scrub preview backup here.
-	if (p_player->is_playing()) {
-		p_player->stop();
+bool SequenceEditor::_prepare_preview(SequencePlayer *p_player) {
+	const ObjectID id = p_player->get_instance_id();
+	p_player->ensure_bound();
+	if (!ObjectDB::get_instance(id)) {
+		return false; // Freed by user code run by the rebind.
 	}
+	previewing = true;
+	preview_mixers.clear();
+	p_player->get_mixers(preview_mixers);
+
+	// Write-backs first: a backup taken before them could record another mixer's preview value
+	// (two sources animating one property, or a track moved from one source to another).
+	// Mixers are looked up by ID each time: writing values runs setters, which run user code.
+	for (uint32_t i = 0; i < preview_backups.size();) {
+		const PreviewBackup entry = preview_backups[i];
+		if (!preview_mixers.has(entry.mixer)) {
+			// Dropped by the rebind (it is freed at the end of the frame).
+			preview_backups.remove_at_unordered(i);
+			_restore_backup(entry);
+			continue;
+		}
+		SequenceMixer *mixer = ObjectDB::get_instance<SequenceMixer>(entry.mixer);
+		if (mixer && entry.backup.is_valid() && mixer->is_cache_stale()) {
+			preview_backups[i].backup.unref(); // Taken again below.
+			mixer->restore_preview_backup(entry.backup);
+		}
+		i++;
+	}
+
+	for (const ObjectID &mixer_id : preview_mixers) {
+		int index = -1;
+		for (uint32_t i = 0; i < preview_backups.size(); i++) {
+			if (preview_backups[i].mixer == mixer_id) {
+				index = i;
+				break;
+			}
+		}
+		if (index >= 0 && preview_backups[index].backup.is_valid()) {
+			continue;
+		}
+		SequenceMixer *mixer = ObjectDB::get_instance<SequenceMixer>(mixer_id);
+		if (!mixer) {
+			continue; // The evaluation rebinds and skips this frame (see _evaluate()).
+		}
+		const Ref<AnimatedValuesBackup> backup = mixer->make_preview_backup();
+		if (index >= 0) {
+			preview_backups[index].backup = backup;
+		} else {
+			PreviewBackup entry;
+			entry.mixer = mixer_id;
+			entry.backup = backup;
+			preview_backups.push_back(entry);
+		}
+	}
+	return true;
+}
+
+void SequenceEditor::_restore_backup(const PreviewBackup &p_backup) {
+	if (p_backup.backup.is_null()) {
+		return;
+	}
+	SequenceMixer *mixer = ObjectDB::get_instance<SequenceMixer>(p_backup.mixer);
+	if (mixer) {
+		mixer->restore_preview_backup(p_backup.backup);
+		return;
+	}
+	// The backup holds object IDs only, so any SequenceMixer can write it back.
+	SequenceMixer *temporary = memnew(SequenceMixer);
+	temporary->restore_preview_backup(p_backup.backup);
+	memdelete(temporary);
+}
+
+void SequenceEditor::_end_preview(SequencePlayer *p_player) {
+	// Taken out first: restoring can run user code (setters, camera notifications) that may
+	// start a new preview.
+	LocalVector<PreviewBackup> backups = std::move(preview_backups);
+	previewing = false;
+	for (const PreviewBackup &entry : backups) {
+		_restore_backup(entry);
+	}
+	if (p_player) {
+		const ObjectID id = p_player->get_instance_id();
+		p_player->restore_scene_state();
+		// play() suspended the source mixers and audio may still run: stop() ends both.
+		if (ObjectDB::get_instance(id) && p_player->is_playing()) {
+			p_player->stop();
+		}
+	}
+	_update_cut_preview();
+}
+
+void SequenceEditor::_repose(ObjectID p_player, double p_time) {
+	SequencePlayer *player = _get_player();
+	if (!player || player->get_instance_id() != p_player || previewing || sequence.is_null() || !is_visible_in_tree()) {
+		return; // Another player, a new preview, or the dock is closed: nothing to pose.
+	}
+	preview_seek(p_time);
+}
+
+void SequenceEditor::_update_cut_preview() {
+	SequencePlayer *player = _get_player();
+	cut_preview->update_preview(previewing && player ? player->get_cut_camera() : nullptr);
+	cut_preview_separator->set_visible(cut_preview->is_visible());
+}
+
+void SequenceEditor::apply_changes() {
+	SequencePlayer *player = _get_player();
+	if (!previewing && !(player && player->is_playing())) {
+		return;
+	}
+	const bool repose = previewing && player && !player->is_playing() && is_visible_in_tree();
+	const ObjectID id = player ? player->get_instance_id() : ObjectID();
+	const double time = player ? player->get_current_time() : 0.0;
+	_end_preview(player);
+	if (repose) {
+		// After the save, as the Animation editor restores its pose after saving.
+		callable_mp(this, &SequenceEditor::_repose).call_deferred(id, time);
+	}
+}
+
+bool SequenceEditor::is_previewing() const {
+	return previewing;
+}
+
+SequenceCutPreview *SequenceEditor::get_cut_preview() const {
+	return cut_preview;
 }
 
 void SequenceEditor::_set_sequence(const Ref<Sequence> &p_sequence) {
@@ -231,6 +356,16 @@ void SequenceEditor::_rebuild_track_rows() {
 		row->add_child(name_edit);
 		track_row.name_edit = name_edit;
 
+		if (Object::cast_to<SequenceAnimationTrack>(track.ptr())) {
+			Button *edit_keys_button = memnew(Button);
+			edit_keys_button->set_flat(true);
+			edit_keys_button->set_button_icon(get_editor_theme_icon(SNAME("EditKey")));
+			edit_keys_button->set_tooltip_text(TTR("Edit Keys: select this track's AnimationPlayer in the Animation dock, on the selected clip's animation (or the first clip's).\nThis ends the preview."));
+			edit_keys_button->set_accessibility_name(TTRC("Edit Keys"));
+			edit_keys_button->connect(SceneStringName(pressed), callable_mp(this, &SequenceEditor::_edit_keys_pressed).bind(i));
+			row->add_child(edit_keys_button);
+		}
+
 		CheckBox *enabled_check = memnew(CheckBox);
 		enabled_check->set_pressed_no_signal(track->is_enabled());
 		enabled_check->set_tooltip_text(TTR("Enable or disable this track."));
@@ -328,6 +463,7 @@ void SequenceEditor::_update_icons() {
 		const Ref<SequenceTrack> track = create_track(TrackType(i));
 		popup->set_item_icon(popup->get_item_index(i), get_editor_theme_icon(SequenceTimeline::get_track_icon(track.ptr())));
 	}
+	popup->set_item_icon(popup->get_item_index(MENU_ADD_KEYFRAME_TRACK), get_editor_theme_icon(SNAME("KeyValue")));
 }
 
 // Edit operations.
@@ -412,6 +548,86 @@ void SequenceEditor::set_track_enabled(int p_index, bool p_enabled) {
 	undo_redo->commit_action();
 }
 
+void SequenceEditor::add_keyframe_track() {
+	SequencePlayer *player = _get_player();
+	ERR_FAIL_NULL(player);
+	ERR_FAIL_COND(sequence.is_null());
+	Node *scene_root = EditorInterface::get_singleton()->get_edited_scene_root();
+	ERR_FAIL_COND_MSG(!scene_root || (player != scene_root && !scene_root->is_ancestor_of(player)), "The SequencePlayer is not part of the edited scene.");
+	Node *root = player->get_node_or_null(player->get_root_node());
+	ERR_FAIL_NULL_MSG(root, vformat("Cannot add a keyframe track: the SequencePlayer's root_node \"%s\" does not resolve.", player->get_root_node()));
+
+	AnimationPlayer *keys = memnew(AnimationPlayer);
+	const String name = player->prevalidate_child_name(keys, SNAME("Keys"));
+	keys->set_name(name);
+	// Its root node is the player's root node target, against which the sequence's paths resolve
+	// too, so a key track's path reads like a sequence path. Seen from the new node (a child of
+	// the player), that target is one level further up.
+	keys->set_root_node(root == player ? NodePath("..") : NodePath("../" + String(player->get_path_to(root))));
+
+	const StringName animation_name = SNAME("keys");
+	Ref<Animation> animation;
+	animation.instantiate();
+	animation->set_length(sequence->get_length());
+	animation->set_step(1.0 / sequence->get_frame_rate()); // Keys snap to the sequence's frames.
+	Ref<AnimationLibrary> library;
+	library.instantiate();
+	library->add_animation(animation_name, animation);
+	keys->add_animation_library(StringName(), library);
+
+	// Sequence paths are relative to the player's root node target.
+	const NodePath mixer_path = root == player ? NodePath(name) : NodePath(String(root->get_path_to(player)).path_join(name));
+	Ref<SequenceAnimationTrack> track = memnew(SequenceAnimationTrack);
+	track->set_track_name(name);
+	track->set_mixer(mixer_path);
+	Ref<SequenceAnimationClip> clip = memnew(SequenceAnimationClip);
+	clip->set_animation(animation_name);
+	clip->set_start(0.0);
+	clip->set_duration(sequence->get_length());
+	track->add_clip(clip);
+	const int index = sequence->get_track_count();
+
+	// The node operations follow the editor's "Create Node" action.
+	EditorUndoRedoManager *undo_redo = sequencer_begin_action(TTR("Add Keyframe Track"), player);
+	undo_redo->add_do_method(player, "add_child", keys, true);
+	undo_redo->add_do_method(keys, "set_owner", scene_root);
+	undo_redo->add_do_reference(keys);
+	undo_redo->add_do_method(sequence.ptr(), "add_track", track, index);
+	undo_redo->add_undo_method(sequence.ptr(), "remove_track", index);
+	undo_redo->add_undo_method(player, "remove_child", keys);
+	undo_redo->commit_action();
+}
+
+void SequenceEditor::edit_keys(int p_index) {
+	SequencePlayer *player = _get_player();
+	ERR_FAIL_NULL(player);
+	ERR_FAIL_COND(sequence.is_null());
+	ERR_FAIL_INDEX(p_index, sequence->get_track_count());
+	const Ref<SequenceAnimationTrack> track = sequence->get_track(p_index);
+	ERR_FAIL_COND_MSG(track.is_null(), "Only an animation track has keys to edit.");
+	Node *root = player->get_node_or_null(player->get_root_node());
+	AnimationPlayer *animation_player = root ? Object::cast_to<AnimationPlayer>(root->get_node_or_null(track->get_mixer())) : nullptr;
+	ERR_FAIL_NULL_MSG(animation_player, vformat("Cannot edit keys: the track's mixer path \"%s\" does not lead to an AnimationPlayer.", track->get_mixer()));
+
+	// The selected clip's animation if the clip is on this track, else the first clip's.
+	Ref<SequenceAnimationClip> clip;
+	const Ref<SequenceClip> selected = timeline->get_selected_clip();
+	for (int i = 0; i < track->get_clip_count(); i++) {
+		if (track->get_clip(i) == selected) {
+			clip = selected;
+			break;
+		}
+	}
+	if (clip.is_null() && track->get_clip_count() > 0) {
+		clip = track->get_clip(0);
+	}
+	if (clip.is_valid() && animation_player->has_animation(clip->get_animation())) {
+		animation_player->set_assigned_animation(clip->get_animation());
+	}
+	// Deselects the SequencePlayer, which ends the preview.
+	EditorInterface::get_singleton()->edit_node(animation_player);
+}
+
 // UI callbacks.
 
 void SequenceEditor::_create_sequence_pressed() {
@@ -419,28 +635,67 @@ void SequenceEditor::_create_sequence_pressed() {
 }
 
 void SequenceEditor::_add_track_id_pressed(int p_id) {
-	add_track(p_id);
+	if (p_id == MENU_ADD_KEYFRAME_TRACK) {
+		add_keyframe_track();
+	} else {
+		add_track(p_id);
+	}
+}
+
+void SequenceEditor::_edit_keys_pressed(int p_index) {
+	// Deferred: editing another node makes the dock let go of the player, which rebuilds the
+	// track rows, including the button that is emitting this.
+	callable_mp(this, &SequenceEditor::edit_keys).call_deferred(p_index);
 }
 
 void SequenceEditor::_play_pressed() {
-	SequencePlayer *player = _get_player();
-	ERR_FAIL_NULL(player);
-	// Task 8 drives advance() from the dock while playing in the editor.
-	player->play();
-	_update_transport();
+	preview_play();
 }
 
 void SequenceEditor::_pause_pressed() {
-	SequencePlayer *player = _get_player();
-	ERR_FAIL_NULL(player);
-	player->pause();
-	_update_transport();
+	preview_pause();
 }
 
 void SequenceEditor::_stop_pressed() {
+	preview_stop();
+}
+
+void SequenceEditor::preview_seek(double p_time) {
 	SequencePlayer *player = _get_player();
 	ERR_FAIL_NULL(player);
-	player->stop();
+	// Only a seek: audio starts during playback only, and events never fire in the editor.
+	if (_prepare_preview(player)) {
+		player->seek(p_time);
+	}
+	_update_cut_preview();
+	_update_transport();
+}
+
+void SequenceEditor::preview_play() {
+	SequencePlayer *player = _get_player();
+	ERR_FAIL_NULL(player);
+	// play() evaluates when it starts at 0; the internal process advances it from then on.
+	if (_prepare_preview(player)) {
+		player->play();
+	}
+	_update_cut_preview();
+	_update_transport();
+}
+
+void SequenceEditor::preview_pause() {
+	SequencePlayer *player = _get_player();
+	ERR_FAIL_NULL(player);
+	player->pause(); // Holds the frame: the scene stays posed until the preview ends.
+	_update_transport();
+}
+
+void SequenceEditor::preview_stop() {
+	SequencePlayer *player = _get_player();
+	ERR_FAIL_NULL(player);
+	_end_preview(player);
+	if (player == _get_player()) {
+		player->stop(); // Rewinds even when paused.
+	}
 	_update_transport();
 }
 
@@ -457,11 +712,7 @@ void SequenceEditor::_loop_toggled(bool p_pressed) {
 }
 
 void SequenceEditor::_playhead_moved(double p_time) {
-	SequencePlayer *player = _get_player();
-	ERR_FAIL_NULL(player);
-	// Task 8 takes the scrub preview backup before the first seek.
-	player->seek(p_time);
-	_update_transport();
+	preview_seek(p_time);
 }
 
 void SequenceEditor::_clip_selected(const Ref<SequenceClip> &p_clip) {
@@ -553,8 +804,32 @@ void SequenceEditor::_notification(int p_what) {
 			if (player->get_sequence() != sequence) {
 				_set_sequence(player->get_sequence());
 			}
-			// Task 8 advances the player here while it is playing.
+			if (player->is_playing() && sequence.is_valid()) {
+				// The player never processes by itself in the editor: playback is driven here.
+				const ObjectID id = player->get_instance_id();
+				if (_prepare_preview(player)) {
+					player->advance(get_process_delta_time());
+				}
+				player = ObjectDB::get_instance<SequencePlayer>(id);
+				if (!player) {
+					edit(nullptr); // Freed by user code.
+					return;
+				}
+				if (!player->is_playing() && player->get_current_time() >= sequence->get_length() && _prepare_preview(player)) {
+					// Playback ended this frame, which gave back the cut camera, audio and source
+					// mixers. Hold the last frame with its cut, as a paused preview does.
+					player->seek(player->get_current_time());
+				}
+			}
+			_update_cut_preview();
 			_update_transport();
+		} break;
+		case NOTIFICATION_VISIBILITY_CHANGED: {
+			// The dock was closed (or another bottom panel shown): the preview ends with it.
+			if (!is_visible_in_tree() && (previewing || (_get_player() && _get_player()->is_playing()))) {
+				_end_preview(_get_player());
+				_update_transport();
+			}
 		} break;
 	}
 }
@@ -568,6 +843,14 @@ void SequenceEditor::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("move_track", "from", "to"), &SequenceEditor::move_track);
 	ClassDB::bind_method(D_METHOD("rename_track", "index", "name"), &SequenceEditor::rename_track);
 	ClassDB::bind_method(D_METHOD("set_track_enabled", "index", "enabled"), &SequenceEditor::set_track_enabled);
+	ClassDB::bind_method(D_METHOD("add_keyframe_track"), &SequenceEditor::add_keyframe_track);
+	ClassDB::bind_method(D_METHOD("edit_keys", "index"), &SequenceEditor::edit_keys);
+	ClassDB::bind_method(D_METHOD("preview_seek", "time"), &SequenceEditor::preview_seek);
+	ClassDB::bind_method(D_METHOD("preview_play"), &SequenceEditor::preview_play);
+	ClassDB::bind_method(D_METHOD("preview_pause"), &SequenceEditor::preview_pause);
+	ClassDB::bind_method(D_METHOD("preview_stop"), &SequenceEditor::preview_stop);
+	ClassDB::bind_method(D_METHOD("is_previewing"), &SequenceEditor::is_previewing);
+	ClassDB::bind_method(D_METHOD("get_cut_preview"), &SequenceEditor::get_cut_preview);
 }
 
 SequenceEditor::SequenceEditor() {
@@ -658,6 +941,9 @@ SequenceEditor::SequenceEditor() {
 	for (int i = 0; i < TRACK_TYPE_MAX; i++) {
 		add_track_popup->add_item(get_track_type_name(TrackType(i)), i);
 	}
+	add_track_popup->add_separator();
+	add_track_popup->add_item(TTRC("Add Keyframe Track"), MENU_ADD_KEYFRAME_TRACK);
+	add_track_popup->set_item_tooltip(-1, TTRC("Adds an AnimationPlayer child \"Keys\" with an animation as long as the sequence, and a track playing it.\nUse \"Edit Keys\" on the track to add keys in the Animation dock."));
 	add_track_popup->connect(SceneStringName(id_pressed), callable_mp(this, &SequenceEditor::_add_track_id_pressed));
 	track_header->add_child(add_track_button);
 
@@ -683,6 +969,14 @@ SequenceEditor::SequenceEditor() {
 	timeline->connect(SNAME("track_selected"), callable_mp(this, &SequenceEditor::_track_selected));
 	timeline->connect(SNAME("v_offset_changed"), callable_mp(this, &SequenceEditor::_timeline_v_offset_changed));
 	content->add_child(timeline);
+
+	// Cut preview (right), shown while a cut camera is active.
+	cut_preview_separator = memnew(VSeparator);
+	cut_preview_separator->set_visible(false);
+	content->add_child(cut_preview_separator);
+	cut_preview = memnew(SequenceCutPreview);
+	cut_preview->set_tooltip_text(TTRC("Cut preview: the view of the active camera cut."));
+	content->add_child(cut_preview);
 
 	_update_visibility();
 }
@@ -723,6 +1017,13 @@ void SequenceEditorPlugin::make_visible(bool p_visible) {
 		sequence_editor->make_visible();
 	} else {
 		sequence_editor->close();
+	}
+}
+
+void SequenceEditorPlugin::apply_changes() {
+	// Called before the scene is saved: the preview must not be saved with it.
+	if (sequence_editor) {
+		sequence_editor->apply_changes();
 	}
 }
 

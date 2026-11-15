@@ -773,6 +773,95 @@ TEST_CASE("[SceneTree][Sequencer] Mixer blends toward a RESET filtered to driven
 	memdelete(target);
 }
 
+TEST_CASE("[SceneTree][Sequencer] Mixer preview backup restores values without a RESET") {
+	Window *root = SceneTree::get_singleton()->get_root();
+
+	Node2D *target = memnew(Node2D);
+	target->set_name("target");
+	root->add_child(target);
+	target->set_position(Vector2(7, 3));
+	target->set_rotation(0.25);
+
+	Ref<AnimationLibrary> library;
+	library.instantiate();
+	library->add_animation("a", _make_x_animation(0.0, 100.0));
+	library->add_animation("c", _make_track_animation(NodePath("target:position:y"), 300.0, 300.0));
+	library->add_animation("unused", _make_track_animation(NodePath("target:rotation"), 1.0, 1.0));
+
+	AnimationPlayer *ap = _make_source("ap", library);
+	root->add_child(ap);
+	REQUIRE_FALSE(ap->has_animation("RESET"));
+
+	SequenceMixer *mixer = memnew(SequenceMixer);
+	root->add_child(mixer);
+	mixer->set_source(ap);
+	mixer->set_used_animations(_names({ "a" }));
+	CHECK(mixer->is_cache_stale()); // Not built yet.
+
+	// make_backup() would fail here (no RESET); the preview backup does not need one.
+	Ref<AnimatedValuesBackup> backup = mixer->make_preview_backup();
+	REQUIRE(backup.is_valid());
+	CHECK_FALSE(mixer->is_cache_stale()); // Built by the backup; apply() reuses it.
+
+	mixer->push_instance("a", 0.5, 0.0, 1.0, true);
+	mixer->apply();
+	CHECK(target->get_position().x == doctest::Approx(50.0));
+	CHECK_FALSE(mixer->is_cache_stale());
+
+	// The backup holds copies: it survives a cache rebuild.
+	mixer->clear_caches();
+	CHECK(mixer->is_cache_stale());
+	mixer->push_instance("a", 1.0, 0.0, 1.0, true);
+	mixer->apply();
+	CHECK(target->get_position().x == doctest::Approx(100.0));
+
+	mixer->restore_preview_backup(backup);
+	CHECK(target->get_position().x == doctest::Approx(7.0));
+	CHECK(target->get_position().y == doctest::Approx(3.0));
+	CHECK(target->get_rotation() == doctest::Approx(0.25)); // Not a track of a used animation.
+
+	// A new used animation makes the cache stale: its track was not backed up, so the preview
+	// restores and backs up again before applying.
+	backup = mixer->make_preview_backup();
+	mixer->push_instance("a", 0.5, 0.0, 1.0, true);
+	mixer->apply();
+	mixer->set_used_animations(_names({ "a", "c" }));
+	CHECK(mixer->is_cache_stale());
+	mixer->restore_preview_backup(backup);
+	CHECK(target->get_position().x == doctest::Approx(7.0));
+	backup = mixer->make_preview_backup();
+	mixer->push_instance("a", 0.5, 0.0, 0.5, true);
+	mixer->push_instance("c", 0.0, 0.0, 0.5, true);
+	mixer->apply();
+	CHECK(target->get_position().x == doctest::Approx(25.0)); // 50 * 0.5 + 0 (no RESET) * 0.5.
+	CHECK(target->get_position().y == doctest::Approx(150.0));
+
+	// Any SequenceMixer, even outside the tree, writes a backup back (its own mixer may be gone).
+	SequenceMixer *other = memnew(SequenceMixer);
+	other->restore_preview_backup(backup);
+	memdelete(other);
+	CHECK(target->get_position().x == doctest::Approx(7.0));
+	CHECK(target->get_position().y == doctest::Approx(3.0));
+	CHECK(target->get_rotation() == doctest::Approx(0.25));
+
+	// A mixer whose root does not resolve backs up nothing and writes nothing.
+	SequenceMixer *orphan = memnew(SequenceMixer);
+	root->add_child(orphan);
+	orphan->set_source(ap);
+	orphan->set_root_node(NodePath("missing"));
+	orphan->set_used_animations(_names({ "a" }));
+	ERR_PRINT_OFF;
+	Ref<AnimatedValuesBackup> empty = orphan->make_preview_backup();
+	ERR_PRINT_ON;
+	REQUIRE(empty.is_valid());
+	CHECK(empty->get_data().is_empty());
+	memdelete(orphan);
+
+	memdelete(mixer);
+	memdelete(ap);
+	memdelete(target);
+}
+
 TEST_CASE("[SceneTree][Sequencer] Transport") {
 	Window *root = SceneTree::get_singleton()->get_root();
 
