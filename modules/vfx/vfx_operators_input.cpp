@@ -110,6 +110,19 @@ String VFXOperatorParameter::get_parameter_type_name(VFXSystem::ParameterType p_
 	return String();
 }
 
+bool VFXOperatorParameter::can_read_type(VFXSystem::ParameterType p_type) {
+	switch (p_type) {
+		case VFXSystem::PARAM_FLOAT:
+		case VFXSystem::PARAM_INT:
+		case VFXSystem::PARAM_VECTOR2:
+		case VFXSystem::PARAM_VECTOR3:
+		case VFXSystem::PARAM_COLOR:
+			return true;
+		default:
+			return false;
+	}
+}
+
 VFXOperator::PortType VFXOperatorParameter::_port_type(VFXSystem::ParameterType p_type) {
 	switch (p_type) {
 		case VFXSystem::PARAM_VECTOR2:
@@ -173,7 +186,7 @@ void VFXOperatorParameter::generate(VFXCodeBuilder &p_builder, const LocalVector
 		return;
 	}
 	const VFXSystem::ParameterType actual = system->get_parameter_type(index);
-	if (actual == VFXSystem::PARAM_BOOL || actual == VFXSystem::PARAM_TEXTURE || actual == VFXSystem::PARAM_CURVE || actual == VFXSystem::PARAM_GRADIENT) {
+	if (!can_read_type(actual)) {
 		p_builder.error(vformat("Parameter %s cannot be read by an operator.", parameter_name));
 		r_outputs.push_back(zero_literal(port_type));
 		return;

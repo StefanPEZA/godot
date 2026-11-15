@@ -440,14 +440,15 @@ bool VFXOperatorParameterProperty::has_parameter(const Object *p_object) {
 }
 
 bool VFXOperatorParameterProperty::can_read(const Object *p_operator, VFXSystem::ParameterType p_type) {
+	// The operators' own rules, which their generate() applies.
 	if (Object::cast_to<VFXOperatorParameter>(p_operator)) {
-		return p_type == VFXSystem::PARAM_FLOAT || p_type == VFXSystem::PARAM_INT || p_type == VFXSystem::PARAM_VECTOR2 || p_type == VFXSystem::PARAM_VECTOR3 || p_type == VFXSystem::PARAM_COLOR;
+		return VFXOperatorParameter::can_read_type(p_type);
 	}
 	if (Object::cast_to<VFXOperatorSampleCurve>(p_operator)) {
-		return p_type == VFXSystem::PARAM_CURVE;
+		return p_type == VFXOperatorSampleCurve::PARAMETER_TYPE;
 	}
 	if (Object::cast_to<VFXOperatorSampleGradient>(p_operator)) {
-		return p_type == VFXSystem::PARAM_GRADIENT;
+		return p_type == VFXOperatorSampleGradient::PARAMETER_TYPE;
 	}
 	return false;
 }

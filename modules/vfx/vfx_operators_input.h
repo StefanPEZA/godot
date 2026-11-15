@@ -62,6 +62,9 @@ protected:
 public:
 	// The name of a parameter type in the errors of the operators that read parameters.
 	static String get_parameter_type_name(VFXSystem::ParameterType p_type);
+	// Whether the operator can read a parameter of the type: Float, Int, Vector2, Vector3 or Color
+	// (the compiler reports any other; the editor offers only these).
+	static bool can_read_type(VFXSystem::ParameterType p_type);
 
 	void set_parameter_name(const StringName &p_parameter_name);
 	StringName get_parameter_name() const;

@@ -31,6 +31,7 @@
 #pragma once
 
 #include "vfx_operator.h"
+#include "vfx_system.h"
 
 #include "scene/resources/curve.h"
 #include "scene/resources/curve_texture.h"
@@ -53,6 +54,9 @@ protected:
 	static void _bind_methods();
 
 public:
+	// The type of the parameter `parameter_name` names: the only one the operator reads.
+	static constexpr VFXSystem::ParameterType PARAMETER_TYPE = VFXSystem::PARAM_CURVE;
+
 	void set_curve(const Ref<Curve> &p_curve);
 	Ref<Curve> get_curve() const;
 	// The texture the generated shader samples; its curve is `get_curve()`.
@@ -82,6 +86,9 @@ protected:
 	static void _bind_methods();
 
 public:
+	// The type of the parameter `parameter_name` names: the only one the operator reads.
+	static constexpr VFXSystem::ParameterType PARAMETER_TYPE = VFXSystem::PARAM_GRADIENT;
+
 	void set_gradient(const Ref<Gradient> &p_gradient);
 	Ref<Gradient> get_gradient() const;
 	// The texture the generated shader samples; its gradient is `get_gradient()`.

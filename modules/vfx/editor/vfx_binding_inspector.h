@@ -154,8 +154,8 @@ protected:
 public:
 	// Whether the object is an operator that reads a system parameter named by `parameter_name`.
 	static bool has_parameter(const Object *p_object);
-	// Whether the operator can read a parameter of the type: the Parameter operator a Float, Int,
-	// Vector2, Vector3 or Color; Sample Curve a Curve; Sample Gradient a Gradient.
+	// Whether the operator can read a parameter of the type, by the operator's own rule:
+	// VFXOperatorParameter::can_read_type(), or the sampling operators' PARAMETER_TYPE.
 	static bool can_read(const Object *p_operator, VFXSystem::ParameterType p_type);
 	// The indices of the system's parameters the operator can read, in the system's order.
 	static void get_readable_parameters(const Object *p_operator, const VFXSystem *p_system, LocalVector<int> &r_indices);

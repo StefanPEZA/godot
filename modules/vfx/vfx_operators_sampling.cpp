@@ -113,7 +113,7 @@ void VFXOperatorSampleCurve::get_output_ports(LocalVector<Port> &r_ports) const 
 }
 
 void VFXOperatorSampleCurve::generate(VFXCodeBuilder &p_builder, const LocalVector<String> &p_inputs, LocalVector<String> &r_outputs) const {
-	const String sampler = get_sampler(p_builder, parameter_name, VFXSystem::PARAM_CURVE, curve.is_valid(), curve_texture, "No curve.");
+	const String sampler = get_sampler(p_builder, parameter_name, PARAMETER_TYPE, curve.is_valid(), curve_texture, "No curve.");
 	if (sampler.is_empty()) {
 		r_outputs.push_back("0.0");
 		return;
@@ -197,7 +197,7 @@ void VFXOperatorSampleGradient::get_output_ports(LocalVector<Port> &r_ports) con
 }
 
 void VFXOperatorSampleGradient::generate(VFXCodeBuilder &p_builder, const LocalVector<String> &p_inputs, LocalVector<String> &r_outputs) const {
-	const String sampler = get_sampler(p_builder, parameter_name, VFXSystem::PARAM_GRADIENT, gradient.is_valid(), gradient_texture, "No gradient.");
+	const String sampler = get_sampler(p_builder, parameter_name, PARAMETER_TYPE, gradient.is_valid(), gradient_texture, "No gradient.");
 	if (sampler.is_empty()) {
 		r_outputs.push_back("vec4(0.0)");
 		return;

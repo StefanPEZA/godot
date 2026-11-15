@@ -3536,13 +3536,70 @@ TEST_CASE("[VFX] Operators: the parameter picker lists the parameters an operato
 	VFXOperatorParameterProperty::get_readable_parameters(parameter.ptr(), nullptr, readable);
 	CHECK(readable.is_empty());
 
-	// The types (the compiler refuses Bool, Texture, Curve and Gradient for the Parameter
-	// operator).
+	// The operators' own rules (which their generate() applies; see the next case).
 	for (int type = VFXSystem::PARAM_FLOAT; type <= VFXSystem::PARAM_GRADIENT; type++) {
-		const bool expected = type == VFXSystem::PARAM_FLOAT || type == VFXSystem::PARAM_INT || type == VFXSystem::PARAM_VECTOR2 || type == VFXSystem::PARAM_VECTOR3 || type == VFXSystem::PARAM_COLOR;
-		CHECK(VFXOperatorParameterProperty::can_read(parameter.ptr(), VFXSystem::ParameterType(type)) == expected);
-		CHECK(VFXOperatorParameterProperty::can_read(curve.ptr(), VFXSystem::ParameterType(type)) == (type == VFXSystem::PARAM_CURVE));
-		CHECK(VFXOperatorParameterProperty::can_read(gradient.ptr(), VFXSystem::ParameterType(type)) == (type == VFXSystem::PARAM_GRADIENT));
+		const VFXSystem::ParameterType parameter_type = VFXSystem::ParameterType(type);
+		CHECK(VFXOperatorParameterProperty::can_read(parameter.ptr(), parameter_type) == VFXOperatorParameter::can_read_type(parameter_type));
+		CHECK(VFXOperatorParameterProperty::can_read(curve.ptr(), parameter_type) == (parameter_type == VFXOperatorSampleCurve::PARAMETER_TYPE));
+		CHECK(VFXOperatorParameterProperty::can_read(gradient.ptr(), parameter_type) == (parameter_type == VFXOperatorSampleGradient::PARAMETER_TYPE));
+		CHECK_FALSE(VFXOperatorParameterProperty::can_read(constant.ptr(), parameter_type));
+	}
+}
+
+TEST_CASE("[SceneTree][VFX] Operators: the Parameter operator compiles exactly the types it can read") {
+	for (int type = VFXSystem::PARAM_FLOAT; type <= VFXSystem::PARAM_GRADIENT; type++) {
+		const VFXSystem::ParameterType parameter_type = VFXSystem::ParameterType(type);
+		CAPTURE(type);
+		Variant default_value;
+		switch (parameter_type) {
+			case VFXSystem::PARAM_FLOAT:
+				default_value = 1.0;
+				break;
+			case VFXSystem::PARAM_INT:
+				default_value = 2;
+				break;
+			case VFXSystem::PARAM_BOOL:
+				default_value = true;
+				break;
+			case VFXSystem::PARAM_VECTOR2:
+				default_value = Vector2(1, 2);
+				break;
+			case VFXSystem::PARAM_VECTOR3:
+				default_value = Vector3(1, 2, 3);
+				break;
+			case VFXSystem::PARAM_COLOR:
+				default_value = Color(1, 0.5, 0.25);
+				break;
+			case VFXSystem::PARAM_TEXTURE:
+				break;
+			case VFXSystem::PARAM_CURVE:
+				default_value = make_curve();
+				break;
+			case VFXSystem::PARAM_GRADIENT:
+				default_value = make_gradient();
+				break;
+		}
+		Ref<VFXSystem> system;
+		system.instantiate();
+		CHECK(system->add_parameter("value", parameter_type, default_value) == OK);
+		Ref<VFXEmitter> emitter = make_emitter();
+		system->add_emitter(emitter);
+		// Set to the parameter's type, as the picker sets it, and read by a sink of its output's
+		// type (so only the operator itself can fail).
+		Ref<VFXOperatorParameter> op;
+		op.instantiate();
+		op->set_parameter_name("value");
+		op->set_parameter_type(parameter_type);
+		emitter->add_operator(op, 1);
+		VFXOperator::Port port;
+		VFX_REQUIRE(op->find_output_port("value", port));
+		add_sink(emitter, VFXBlock::STAGE_UPDATE, 1, "value", port.type);
+
+		const VFXCompileResult result = VFXCompiler::compile(system, 0);
+		CHECK(result.errors.is_empty() == VFXOperatorParameter::can_read_type(parameter_type));
+		if (!VFXOperatorParameter::can_read_type(parameter_type)) {
+			CHECK(has_error_containing(result.errors, "Parameter: Parameter value cannot be read by an operator."));
+		}
 	}
 }
 
