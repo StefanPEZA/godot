@@ -75,7 +75,7 @@ Settings:
 - `trajectory_times: PackedFloat32Array = [0.33, 0.67, 1.0]` — future times, in seconds.
   Each contributes a position and a facing direction on the ground plane.
 - `sample_rate = 30.0` frames per second.
-- `bone_position_weight = 1.0`, `bone_velocity_weight = 1.0`,
+- `bone_position_weight = 0.5`, `bone_velocity_weight = 0.5`,
   `trajectory_position_weight = 1.0`, `trajectory_facing_weight = 1.5`.
 
 A frame's feature vector has `6 * bones + 4 * trajectory_times` floats, bone columns
@@ -234,8 +234,10 @@ Unit tests in `modules/motion_matching/tests/`
   the fingerprint changes with each setting and matches after a re-bake.
 - Blend stack: weights sum to 1 in every state; a fade completes in `blend_time`;
   hidden entries are removed; a fifth entry drops the oldest; wrap and clamp at the end.
-- The node in an `AnimationTree`: with idle, walk-forward and walk-right clips, the
-  desired velocity selects the matching clip; the root motion delivered by the tree
+- The node in an `AnimationTree`: with idle, walk-forward, walk-right, stop,
+  start-forward and start-right clips, the desired velocity selects the matching clip
+  (the start clips take the character from rest to walking speed; without them no clip
+  continues the idle pose towards walking); the root motion delivered by the tree
   approaches the desired velocity; the search runs at `search_interval`, not every
   frame; a clip ending forces a jump; two trees sharing one database stay independent;
   an unbaked or mismatched database reports an error and does not crash; a restart

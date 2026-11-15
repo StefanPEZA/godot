@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="AnimationNodeMotionMatchingPlayback" inherits="Resource" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		The state of one character's [AnimationNodeMotionMatching].
+	</brief_description>
+	<description>
+		Holds everything an [AnimationNodeMotionMatching] remembers between frames for one [AnimationTree]: the stack of clips being blended (at most four, the newest last), the time since the last search, the trajectory predicted at the last search and the cost of the last match. The node resource and its [MotionMatchingDatabase] can be shared by many characters; each tree has its own playback, so the characters stay independent.
+		The playback is the node's read-only [code]playback[/code] parameter. Get it from the tree, for example for a [AnimationNodeMotionMatching] that is the tree's root:
+		[codeblocks]
+		[gdscript]
+		var playback = $AnimationTree.get("parameters/playback")
+		print(playback.get_current_animation())
+		[/gdscript]
+		[csharp]
+		var playback = GetNode&lt;AnimationTree&gt;("AnimationTree").Get("parameters/playback").As&lt;AnimationNodeMotionMatchingPlayback&gt;();
+		GD.Print(playback.GetCurrentAnimation());
+		[/csharp]
+		[/codeblocks]
+		The playback is local to the scene: it is never shared between instances of a scene and is not saved.
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="get_current_animation" qualifiers="const">
+			<return type="StringName" />
+			<description>
+				Returns the name of the newest clip of the blend stack, the one being blended in, as listed in [member MotionMatchingDatabase.animations]. Returns an empty [StringName] when nothing plays yet.
+			</description>
+		</method>
+		<method name="get_current_time" qualifiers="const">
+			<return type="float" />
+			<description>
+				Returns the playback position of the newest clip of the blend stack, in seconds. Returns [code]0.0[/code] when nothing plays yet.
+			</description>
+		</method>
+		<method name="get_desired_trajectory" qualifiers="const">
+			<return type="PackedVector3Array" />
+			<description>
+				Returns the future positions predicted at the last search, one per time of [member MotionMatchingDatabase.trajectory_times], as [code](x, 0, z)[/code] in the character frame (see [AnimationNodeMotionMatching]). Useful for debug drawing: transform them with the character's [member Node3D.global_transform] to draw them in the world. Empty before the first search.
+			</description>
+		</method>
+		<method name="get_last_cost" qualifiers="const">
+			<return type="float" />
+			<description>
+				Returns the cost of the best frame found by the last search that found one: the squared distance, in normalized units, between the query and that frame's features. Lower is a better match. Comparing costs is only meaningful within one database and one set of weights.
+			</description>
+		</method>
+		<method name="request_search">
+			<return type="void" />
+			<description>
+				Makes the node search on the next frame it processes, without waiting for [member AnimationNodeMotionMatching.search_interval], for example right after teleporting the character or after a sudden change of [code]desired_velocity[/code].
+			</description>
+		</method>
+	</methods>
+	<members>
+		<member name="resource_local_to_scene" type="bool" setter="set_local_to_scene" getter="is_local_to_scene" overrides="Resource" default="true" />
+	</members>
+</class>

@@ -198,12 +198,18 @@ Rules the implementation must follow (from the spec, made exact):
 
 | Clip | Loop | Length | Root position | Other tracks |
 |---|---|---|---|---|
-| `idle` | linear | 1.0 | none (stays at rest) | `Hips` y = `1 + 0.02 sin(2πt)` |
+| `idle` | linear | 1.0 | none (stays at rest) | none |
 | `walk_fwd` | linear | 1.0 | `(0, 0, 1.5 t)` | `FootL` z = `0.3 sin(2πt)`, `FootR` z = `-0.3 sin(2πt)` (offsets added to rest) |
 | `walk_right` | linear | 1.0 | `(1.5 t, 0, 0)` | `FootL` x = rest + `0.3 sin(2πt)`, `FootR` x = rest − `0.3 sin(2πt)` |
 | `stop` | none | 1.5 | `(0, 0, 1.5 t − 0.5 t²)` | none |
+| `start_fwd` | none | 1.5 | `(0, 0, d(t))` | `FootL` z = `0.3 min(t, 1) sin(2πt)`, `FootR` z = `-0.3 min(t, 1) sin(2πt)` |
+| `start_right` | none | 1.5 | `(d(t), 0, 0)` | `FootL` x = rest + `0.3 min(t, 1) sin(2πt)`, `FootR` x = rest − `0.3 min(t, 1) sin(2πt)` |
 
-The database fixture uses all four clips, `feature_bones = [FootL, FootR, Hips]` and the default trajectory times.
+`d(t) = 0.75 t²` for `t <= 1`, then `0.75 + 1.5 (t − 1)`: the start clips accelerate from rest to the walk speed in one second and walk for half a second more.
+
+The database fixture of this task uses the first four clips, `feature_bones = [FootL, FootR, Hips]` and the default trajectory times. Task 5's database uses all six.
+
+(Amended 2026-11-15 after Task 2's bake measured the normalisation: the original fixture (a hip bob in idle only, no start clip) stays idle when asked to walk and stays in walk_fwd when asked to go right, and no fixture without a start clip passed. The pose weights' defaults were lowered from 1.0 to 0.5 at the same time. A Python model of the bake, search and node, which reproduces the baked rows exactly, showed that this fixture with the default pose weights of 0.5 passes every Task 5 scenario.)
 
 - [ ] **Step 2: Write the failing tests:**
 
@@ -427,7 +433,7 @@ TEST_CASE("[MotionMatching] Blend stack time") {
 
 `validate_node` adds a validation error for a missing database and for an unbaked one. `get_parameter_list` and `get_parameter_default_value` call the base class first, as the state machine's do.
 
-- [ ] **Step 1: Write the failing tests** (fixture from Task 2; the node is the tree's root; `parameters/desired_facing` is `(0, 0, 1)` because the fixture's clips are strafes; the tree is active with manual process callback and is stepped with `advance(1.0 / 60.0)`; `settle(seconds)` steps that long):
+- [ ] **Step 1: Write the failing tests** (fixture from Task 2; the database holds all six clips with the default settings, except where a test names its own clips; the node is the tree's root; `parameters/desired_facing` is `(0, 0, 1)` because the fixture's clips are strafes; the tree is active with manual process callback and is stepped with `advance(1.0 / 60.0)`; `settle(seconds)` steps that long):
 
 ```cpp
 TEST_CASE("[MotionMatching][SceneTree] The desired velocity selects the clip") {
