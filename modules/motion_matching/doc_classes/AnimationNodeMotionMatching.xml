@@ -9,7 +9,7 @@
 		[b]Parameters.[/b] The game sets these on the [AnimationTree], under the node's parameter path (for a node that is the tree's root, [code]parameters/desired_velocity[/code] and so on):
 		- [code]desired_velocity[/code] ([Vector3]): where the character wants to go, in skeleton units per second, in the [i]character frame[/i]. Y is ignored.
 		- [code]desired_facing[/code] ([Vector3]): the direction the character should face, in the same frame. The default, [code]Vector3(0, 0, 0)[/code], means: face along [code]desired_velocity[/code] when it is not zero, otherwise keep the current facing.
-		- [code]playback[/code] ([AnimationNodeMotionMatchingPlayback], read-only): the per-character state, with the clip playing now and the predicted trajectory.
+		- [code]playback[/code] ([AnimationNodeMotionMatchingPlayback], read-only): the per-character state, with the clip playing now and the predicted trajectory. An [AnimationTree] keeps its parameter values when its [member AnimationTree.tree_root] is replaced, so this parameter may still hold another object, such as the playback of an [AnimationNodeStateMachine] that was the root before; the node then replaces it with a new playback when it is processed.
 		A non-finite [code]desired_velocity[/code] or [code]desired_facing[/code] is treated as zero.
 		[b]The character frame.[/b] Every feature and both parameters are relative to the root bone (the bone of [member AnimationMixer.root_motion_track]) with +Z as the front, the frame in which the tree delivers root motion. For a character whose root bone follows its node (the usual setup when root motion is applied to the node), convert a world velocity on the character node with:
 		[codeblocks]
@@ -20,14 +20,16 @@
 		GetNode&lt;AnimationTree&gt;("AnimationTree").Set("parameters/desired_velocity", GlobalBasis.Inverse() * worldVelocity);
 		[/csharp]
 		[/codeblocks]
-		[b]Baking is explicit.[/b] The node never bakes. Bake the database with the [b]Bake[/b] button at the top of its inspector while the [AnimationTree] that uses it is open in the AnimationTree editor, or with [method MotionMatchingDatabase.bake] from a script. A database that is not baked, or whose bake does not match the tree (its settings, the tree's root motion track, or a clip's name, length or loop mode changed since), makes the node report an error in the AnimationTree editor and play nothing. The check does not cover key values: after editing the keys of a clip without changing its length, press [b]Bake[/b] again.
+		[b]Baking is explicit.[/b] The node never bakes. Bake the database with the [b]Bake[/b] button at the top of its inspector while the [AnimationTree] that uses it is open in the AnimationTree editor, or with [method MotionMatchingDatabase.bake] from a script. A database that is not baked, or whose bake does not match the tree (its settings, the tree's root motion track, or a clip's name, length or loop mode changed since), makes the node report an error in the AnimationTree editor and play nothing. A tree that is already playing notices such an edit at its next search, within [member search_interval], and plays again by itself, starting over, once the edit is undone or the database is baked again. The check does not cover key values: after editing the keys of a clip without changing its length, press [b]Bake[/b] again.
+		[b]Errors.[/b] As with a missing animation in an [AnimationNodeAnimation], an error of the node (no database, a bake that does not match the tree, a clip the tree no longer has) stops the whole tree, but only while the node is blended in: a node with a weight of zero, such as an unused input of an [AnimationNodeBlend2], does not stop it.
 		[b]Adding the node.[/b] The node is a root node, so it can be the tree's [member AnimationTree.tree_root] (create it from the inspector of the [AnimationTree]), a state of an [AnimationNodeStateMachine] or a point of a blend space, whose add menus list it. The add menu of an [AnimationNodeBlendTree] is a fixed list that does not include it: there, add it with [b]Load...[/b] (a node saved as a resource file) or [b]Paste[/b] (a node copied from another graph), or place it in a state machine inside the blend tree.
 	</description>
 	<tutorials>
 	</tutorials>
 	<members>
 		<member name="blend_time" type="float" setter="set_blend_time" getter="get_blend_time" default="0.3">
-			The time, in seconds, over which a newly chosen clip fades in. A clip that does not loop forces a search when it gets this close to its end, so that the next clip is fully faded in before it stops.
+			The time, in seconds, over which a newly chosen clip fades in. A clip that does not loop forces a search when it gets this close to its end, so that the next clip is fully faded in before it stops. This happens once per chosen clip: a frame that is itself this close to the end of its clip (possible when the largest of the [member MotionMatchingDatabase.trajectory_times] is not longer than the blend time) plays on until a regular search chooses another.
+			At most four clips are blended. A clip chosen while four are still fading drops the oldest at once, which can make a visible pop when it was still partly visible. This can happen when clips are chosen often compared to the blend time: when [member blend_time] is more than about three times [member search_interval], or when searches are often requested or forced by the end of a clip.
 		</member>
 		<member name="database" type="MotionMatchingDatabase" setter="set_database" getter="get_database">
 			The clips to choose from and their baked features. It can be shared by several nodes and trees; the node only reads it while the tree processes. Without a database the node reports an error and plays nothing.
@@ -36,7 +38,7 @@
 			The half-life, in seconds, of the critically damped spring that predicts how the character turns from its current facing towards the desired facing. Lower values predict quicker turns.
 		</member>
 		<member name="search_interval" type="float" setter="set_search_interval" getter="get_search_interval" default="0.1">
-			The time, in seconds, between two searches. [code]0.0[/code] searches every frame. Searches also happen sooner when one is requested, when nothing plays, or when a clip that does not loop nears its end.
+			The time, in seconds, between two searches. [code]0.0[/code] searches every frame. Searches also happen sooner when one is requested, when nothing plays, or when a clip that does not loop nears its end. Each search also checks that the bake of the [member database] still matches the tree. A search interval much shorter than [member blend_time] (less than about a third of it) can make the blend stack drop a clip that is still visible, which pops; see [member blend_time].
 		</member>
 		<member name="velocity_halflife" type="float" setter="set_velocity_halflife" getter="get_velocity_halflife" default="0.25">
 			The half-life, in seconds, of the critically damped spring that predicts how the velocity changes from the root velocity of the frame playing now to [code]desired_velocity[/code]. This spring is what makes a character at rest prefer a clip that starts walking over one already at full speed. Lower values predict a quicker change of speed.

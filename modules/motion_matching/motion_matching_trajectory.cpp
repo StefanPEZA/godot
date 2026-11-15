@@ -37,8 +37,9 @@ static float _damping(float p_halflife) {
 	return 2.0f * (float)Math::LN2 / MAX(p_halflife, 1e-4f);
 }
 
+// A vector with any non-finite component is treated as zero as a whole.
 static Vector2 _finite(const Vector2 &p_vector) {
-	return Vector2(Math::is_finite(p_vector.x) ? p_vector.x : 0.0f, Math::is_finite(p_vector.y) ? p_vector.y : 0.0f);
+	return p_vector.is_finite() ? p_vector : Vector2();
 }
 
 Vector2 MotionMatchingTrajectory::predict_position(const Vector2 &p_velocity, const Vector2 &p_desired_velocity, float p_halflife, float p_time) {

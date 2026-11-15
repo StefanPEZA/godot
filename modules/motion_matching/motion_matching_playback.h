@@ -56,6 +56,7 @@ public:
 		double fade_elapsed = 0.0;
 		double last_delta = 0.0; // What advance() actually moved this entry by.
 		bool wrapped = false; // Looped during the last advance().
+		bool end_search_done = false; // The search forced by the end of its clip has run for it.
 	};
 
 private:
@@ -73,8 +74,9 @@ public:
 	void reset(); // Clears the stack, the search timer and the request flag.
 	bool is_empty() const;
 	void push(int p_clip, const StringName &p_animation, double p_time); // First entry is fully faded in; a fifth drops the oldest.
-	// Moves every entry and the search timer by p_delta (a negative delta counts as zero), then
-	// removes the entries hidden under a fully faded one.
+	void mark_end_search_done(); // On the newest entry, if any.
+	// Moves every entry and the search timer by p_delta (a negative or non-finite delta counts as
+	// zero), then removes the entries hidden under a fully faded one.
 	void advance(double p_delta, const MotionMatchingDatabase &p_database, double p_blend_time);
 	int get_entry_count() const;
 	const Entry &get_entry(int p_index) const; // 0 is the oldest.
@@ -85,7 +87,8 @@ public:
 	bool search_requested = false;
 	uint32_t seen_bake_version = 0;
 	ObjectID seen_database; // Bake versions of different databases may be equal.
-	bool database_matches = false;
+	bool database_matches = false; // As last checked; re-checked at the search cadence.
+	double time_since_match_check = 0.0; // While the database does not match.
 	float last_cost = 0.0f;
 	PackedVector3Array desired_trajectory;
 

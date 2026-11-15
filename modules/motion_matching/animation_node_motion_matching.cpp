@@ -68,8 +68,13 @@ String AnimationNodeMotionMatching::get_caption() const {
 	return "MotionMatching";
 }
 
-static String _not_baked_message() {
-	return RTR("The database is not baked for this AnimationTree. Select the database and press Bake.");
+// Why a database cannot be played by a tree: not baked at all, or baked for other settings,
+// clips or root motion track than the tree has now.
+static String _mismatch_message(const MotionMatchingDatabase &p_database) {
+	if (!p_database.is_baked()) {
+		return RTR("The database is not baked. Select the database and press Bake.");
+	}
+	return RTR("The database's bake does not match this AnimationTree: its settings, clips or root motion track changed since the bake. Select the database and press Bake.");
 }
 
 void AnimationNodeMotionMatching::validate_node(const AnimationTree *p_tree, const StringName &p_path) const {
@@ -78,7 +83,18 @@ void AnimationNodeMotionMatching::validate_node(const AnimationTree *p_tree, con
 	if (database.is_null()) {
 		add_validation_error(p_tree, p_path, RTR("No database assigned."));
 	} else if (!database->matches(p_tree)) {
-		add_validation_error(p_tree, p_path, _not_baked_message());
+		add_validation_error(p_tree, p_path, _mismatch_message(*database.ptr()));
+	}
+}
+
+void AnimationNodeMotionMatching::_report_mismatch(ProcessState &p_process_state, AnimationNodeInstance &p_instance, const MotionMatchingDatabase &p_database) {
+	make_invalid(p_process_state, p_instance, _mismatch_message(p_database));
+	// The most likely edit, and the most useful to name: a clip the tree no longer has.
+	for (int i = 0; i < p_database.get_clip_count(); i++) {
+		const StringName &clip_name = p_database.get_clip(i).name;
+		if (!p_process_state.tree->has_animation(clip_name)) {
+			make_invalid(p_process_state, p_instance, vformat(RTR("Animation '%s' not found."), clip_name));
+		}
 	}
 }
 
@@ -142,7 +158,8 @@ AnimationNode::NodeTimeInfo AnimationNodeMotionMatching::_make_time_info(const A
 }
 
 AnimationNode::NodeTimeInfo AnimationNodeMotionMatching::_process(ProcessState &p_process_state, AnimationNodeInstance &p_instance, const AnimationMixer::PlaybackInfo &p_playback_info, bool p_test_only) {
-	const double delta = p_playback_info.delta > 0.0 ? p_playback_info.delta : 0.0; // Also turns NaN into 0.
+	// NaN, infinite and negative deltas count as zero.
+	const double delta = Math::is_finite(p_playback_info.delta) && p_playback_info.delta > 0.0 ? p_playback_info.delta : 0.0;
 
 	if (p_test_only) {
 		// Nothing may change: not the playback, not the tree's state.
@@ -150,30 +167,68 @@ AnimationNode::NodeTimeInfo AnimationNodeMotionMatching::_process(ProcessState &
 		return test_playback.is_valid() ? _make_time_info(*test_playback.ptr(), delta) : NodeTimeInfo();
 	}
 
+	// The tree keeps a parameter's value when its root node is replaced, so `playback` may still
+	// hold another node's object, such as the playback of a state machine that was the root before.
+	// Replace it with a playback of ours; this writes only this tree's parameter.
+	Ref<AnimationNodeMotionMatchingPlayback> playback_ref = p_instance.get_parameter(playback);
+	if (playback_ref.is_null()) {
+		playback_ref.instantiate();
+		p_instance.set_parameter(playback, playback_ref, false);
+	}
+	AnimationNodeMotionMatchingPlayback &state = *playback_ref.ptr();
+
+	// An error stops the whole tree, so, like AnimationNodeAnimation, the node reports one only
+	// while it is blended in: an unused input of a blend node must not stop the character.
+	const bool blended = p_instance.is_blended();
+
 	if (database.is_null()) {
-		make_invalid(p_process_state, p_instance, RTR("No database assigned."));
+		if (blended) {
+			make_invalid(p_process_state, p_instance, RTR("No database assigned."));
+		}
 		return NodeTimeInfo();
 	}
 	const Ref<MotionMatchingDatabase> db_ref = database; // Kept alive while processing.
 	const MotionMatchingDatabase &db = *db_ref.ptr();
+	AnimationTree *tree = p_process_state.tree;
 
-	const Ref<AnimationNodeMotionMatchingPlayback> playback_ref = p_instance.get_parameter(playback);
-	ERR_FAIL_COND_V(playback_ref.is_null(), NodeTimeInfo());
-	AnimationNodeMotionMatchingPlayback &state = *playback_ref.ptr();
-
+	// Whether the bake matches this tree. Edits made after a bake (the database's settings; in the
+	// tree, the clips or the root motion track) are found by re-checking the fingerprint at the
+	// search cadence: before each search while it matches, every search_interval while it does not,
+	// so that undoing the edit plays again without a bake. matches() only reads.
+	bool match_checked = false;
 	// A new bake (or another database) invalidates the clip indices and times of the stack.
 	if (state.seen_bake_version != db.get_bake_version() || state.seen_database != db.get_instance_id()) {
 		state.seen_bake_version = db.get_bake_version();
 		state.seen_database = db.get_instance_id();
-		state.database_matches = db.matches(p_process_state.tree);
 		state.reset();
+		state.database_matches = db.matches(tree);
+		state.time_since_match_check = 0.0;
+		match_checked = true;
 	}
-	// The match is only re-checked after a bake. Settings edited since that change the row layout
-	// would make the query disagree with the table, so they count as not baked too.
+	// The query has the width of the current settings and the table that of the baked ones; when
+	// they differ the table can never be searched. Checked every frame, as it is cheap and guards
+	// the memory accesses of the search.
 	const PackedFloat32Array times = db.get_trajectory_times();
-	if (!state.database_matches || db.get_baked_column_count() != db.get_bone_column_count() + 4 * times.size()) {
-		make_invalid(p_process_state, p_instance, _not_baked_message());
-		return NodeTimeInfo();
+	const bool same_layout = db.get_baked_column_count() == db.get_bone_column_count() + 4 * times.size();
+	if (state.database_matches && !same_layout) {
+		state.database_matches = false;
+		state.reset();
+		state.time_since_match_check = 0.0;
+	}
+	if (!state.database_matches) {
+		state.time_since_match_check += delta;
+		if (!match_checked && same_layout && state.time_since_match_check >= search_interval) {
+			state.time_since_match_check = 0.0;
+			state.database_matches = db.matches(tree);
+			match_checked = true;
+		}
+		if (!state.database_matches) {
+			if (blended) {
+				_report_mismatch(p_process_state, p_instance, db);
+			}
+			return NodeTimeInfo();
+		}
+		// It matches again. The stack was cleared when it stopped matching.
 	}
 
 	// The tree starting or a state machine entering the node: start over.
@@ -189,9 +244,25 @@ AnimationNode::NodeTimeInfo AnimationNodeMotionMatching::_process(ProcessState &
 	if (!was_empty) {
 		const AnimationNodeMotionMatchingPlayback::Entry &newest = state.get_entry(state.get_entry_count() - 1);
 		const MotionMatchingDatabase::Clip &clip = db.get_clip(newest.clip);
-		forced_by_end = !clip.loop && clip.length - newest.time <= blend_time;
+		// At most once per entry, or a found frame that is itself near the end would force a
+		// search, and a push, on every frame.
+		forced_by_end = !newest.end_search_done && !clip.loop && clip.length - newest.time <= blend_time;
 	}
 	if (was_empty || state.search_requested || state.time_since_search >= search_interval || forced_by_end) {
+		if (!match_checked && !db.matches(tree)) {
+			// Edited since the bake: stop, and re-check every search_interval from now on.
+			state.database_matches = false;
+			state.reset();
+			state.time_since_match_check = 0.0;
+			if (blended) {
+				_report_mismatch(p_process_state, p_instance, db);
+			}
+			return NodeTimeInfo();
+		}
+		if (forced_by_end) {
+			state.mark_end_search_done();
+		}
+
 		const Vector3 desired_velocity_value = p_instance.get_parameter(desired_velocity);
 		const Vector3 desired_facing_value = p_instance.get_parameter(desired_facing);
 		const SearchResult result = _search(state, desired_velocity_value, desired_facing_value, state.desired_trajectory);
@@ -218,12 +289,16 @@ AnimationNode::NodeTimeInfo AnimationNodeMotionMatching::_process(ProcessState &
 			}
 			if (jump) {
 				state.push(clip_index, clip.name, time);
+				// A frame found by a forced search may itself be near the end of its clip; its
+				// end search has then just run.
+				if (forced_by_end && !clip.loop && clip.length - time <= blend_time) {
+					state.mark_end_search_done();
+				}
 			}
 		}
 	}
 
 	// Blend.
-	AnimationTree *tree = p_process_state.tree;
 	for (int i = 0; i < state.get_entry_count(); i++) {
 		const float weight = state.get_entry_weight(i, blend_time);
 		if (weight <= 0.0f) {
@@ -231,7 +306,9 @@ AnimationNode::NodeTimeInfo AnimationNodeMotionMatching::_process(ProcessState &
 		}
 		const AnimationNodeMotionMatchingPlayback::Entry &entry = state.get_entry(i);
 		if (!tree->has_animation(entry.animation)) {
-			make_invalid(p_process_state, p_instance, vformat(RTR("Animation '%s' not found."), entry.animation));
+			if (blended) {
+				make_invalid(p_process_state, p_instance, vformat(RTR("Animation '%s' not found."), entry.animation));
+			}
 			break;
 		}
 		AnimationMixer::PlaybackInfo pi = p_playback_info;

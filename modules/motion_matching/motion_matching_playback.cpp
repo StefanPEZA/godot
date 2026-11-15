@@ -28,7 +28,6 @@
 /* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
 /**************************************************************************/
 
-
 #include "motion_matching_playback.h"
 
 #include "core/math/math_funcs.h"
@@ -66,8 +65,14 @@ void AnimationNodeMotionMatchingPlayback::push(int p_clip, const StringName &p_a
 	entries.push_back(entry);
 }
 
+void AnimationNodeMotionMatchingPlayback::mark_end_search_done() {
+	if (!entries.is_empty()) {
+		entries[entries.size() - 1].end_search_done = true;
+	}
+}
+
 void AnimationNodeMotionMatchingPlayback::advance(double p_delta, const MotionMatchingDatabase &p_database, double p_blend_time) {
-	const double delta = p_delta > 0.0 ? p_delta : 0.0;
+	const double delta = Math::is_finite(p_delta) && p_delta > 0.0 ? p_delta : 0.0; // Also turns NaN into 0.
 	time_since_search += delta;
 
 	for (Entry &entry : entries) {

@@ -61,6 +61,9 @@ public:
 		LocalVector<float> scale; // Per column weight / group standard deviation.
 		LocalVector<Clip> clips;
 		LocalVector<Vector2> root_velocities; // Per frame, (x, z) in the character frame.
+		// The sample rate of the bake, which turns frames into times. 0 (or any value that is not a
+		// positive number) stands for the sample_rate setting at the time set_baked() is called.
+		float sample_rate = 0.0f;
 		uint32_t fingerprint = 0;
 	};
 
@@ -136,7 +139,8 @@ public:
 	int get_clip_count() const;
 	const Clip &get_clip(int p_clip) const;
 	int get_frame_clip(int p_frame) const; // -1 when out of range.
-	double get_frame_time(int p_frame) const; // (p_frame - first_frame) / sample_rate
+	// Frames and times convert at the sample rate of the bake, not the current setting.
+	double get_frame_time(int p_frame) const; // (p_frame - first_frame) / baked sample rate
 	int get_frame_at(int p_clip, double p_time) const; // Nearest sample; wraps a looping clip, clamps others.
 	Vector2 get_frame_root_velocity(int p_frame) const;
 	const float *get_frame_row(int p_frame) const; // Normalised. nullptr when out of range.
@@ -148,6 +152,7 @@ public:
 	void normalize_query(float *r_query, int p_first_column = 0) const;
 	// p_query is normalised, one float per baked column. Returns the lowest frame among the
 	// searchable ones with the least squared distance over the columns from p_first_column on,
-	// or -1 when not baked (r_cost is then untouched).
+	// or -1 when not baked, when no frame is searchable (possible only with data given to
+	// set_baked()) or when p_query is null; r_cost is then untouched.
 	int find_best(const float *p_query, int p_first_column, float *r_cost = nullptr) const;
 };

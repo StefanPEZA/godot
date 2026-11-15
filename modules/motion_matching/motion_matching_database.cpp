@@ -172,6 +172,9 @@ bool MotionMatchingDatabase::set_baked(const BakedData &p_data) {
 	ERR_FAIL_COND_V_MSG(!_validate(p_data, error), false, vformat("Invalid motion matching bake data: %s", error));
 
 	baked = p_data;
+	if (!(baked.sample_rate > 0.0f) || !Math::is_finite(baked.sample_rate)) {
+		baked.sample_rate = sample_rate;
+	}
 	baked_columns = baked.clips.is_empty() ? 0 : (int)baked.offset.size();
 	frame_count = 0;
 	for (const Clip &clip : baked.clips) {
@@ -252,19 +255,19 @@ int MotionMatchingDatabase::get_frame_clip(int p_frame) const {
 
 double MotionMatchingDatabase::get_frame_time(int p_frame) const {
 	const int clip = get_frame_clip(p_frame);
-	if (clip < 0 || sample_rate <= 0.0f) {
+	if (clip < 0 || !(baked.sample_rate > 0.0f) || !Math::is_finite(baked.sample_rate)) {
 		return 0.0;
 	}
-	return (p_frame - baked.clips[clip].first_frame) / (double)sample_rate;
+	return (p_frame - baked.clips[clip].first_frame) / (double)baked.sample_rate;
 }
 
 int MotionMatchingDatabase::get_frame_at(int p_clip, double p_time) const {
 	ERR_FAIL_INDEX_V(p_clip, (int)baked.clips.size(), -1);
 	const Clip &clip = baked.clips[p_clip];
-	if (!Math::is_finite(p_time) || sample_rate <= 0.0f) {
+	if (!Math::is_finite(p_time) || !(baked.sample_rate > 0.0f) || !Math::is_finite(baked.sample_rate)) {
 		return clip.first_frame;
 	}
-	double sample = Math::round(p_time * (double)sample_rate);
+	double sample = Math::round(p_time * (double)baked.sample_rate);
 	if (clip.loop) {
 		sample = Math::fposmod(sample, (double)clip.frame_count);
 	} else {
@@ -393,6 +396,9 @@ void MotionMatchingDatabase::_set_baked_storage(const Dictionary &p_storage) {
 	data.offset = offset.span();
 	data.scale = scale.span();
 	data.root_velocities = root_velocities.span();
+	// Missing in data saved before the rate was stored: set_baked() then uses the setting, which
+	// is loaded before this property.
+	data.sample_rate = (float)(double)p_storage.get("sample_rate", 0.0);
 	data.fingerprint = (uint32_t)(int64_t)p_storage.get("fingerprint", 0);
 	set_baked(data);
 }
@@ -442,6 +448,7 @@ Dictionary MotionMatchingDatabase::_get_baked_storage() const {
 	storage["clip_searchable_counts"] = searchable_counts;
 	storage["clip_lengths"] = lengths;
 	storage["clip_loops"] = loops;
+	storage["sample_rate"] = baked.sample_rate;
 	storage["fingerprint"] = (int64_t)baked.fingerprint;
 	return storage;
 }

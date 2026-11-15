@@ -8,7 +8,7 @@
 		[b]The character frame.[/b] Every feature is relative to the root bone at that frame: the bone named by the mixer's [member AnimationMixer.root_motion_track], the same transform the mixer removes from the pose when it extracts root motion. The front is the root's +Z axis. Trajectory features use only X and Z.
 		[b]The feature table.[/b] A frame has [method get_feature_count] features, bone columns first: feature bone [code]i[/code] has its position at columns [code]6 * i[/code] to [code]6 * i + 2[/code] and its velocity at [code]6 * i + 3[/code] to [code]6 * i + 5[/code]; trajectory time [code]j[/code] has its ground position (X, Z) at [code]B + 4 * j[/code] and its facing (X, Z) at [code]B + 4 * j + 2[/code], where [code]B[/code] is [method get_bone_column_count]. With two feet, the hips and three trajectory times that is 30 features. The table is stored normalized: each column has its mean subtracted and is multiplied by its weight divided by the standard deviation of its group (one feature kind of one bone or one trajectory time), so the weights balance the feature kinds whatever their units.
 		[b]Looping.[/b] A clip loops when its [member Animation.loop_mode] is [constant Animation.LOOP_LINEAR]; any other mode counts as not looping. In a looping clip every frame may be chosen and future positions wrap around the end. In a clip that does not loop, the frames in the last [code]max(trajectory_times)[/code] seconds are never chosen, because they have no real future.
-		[b]Baking.[/b] Baking is always explicit: the [b]Bake[/b] button at the top of the inspector bakes against the [AnimationTree] open in the AnimationTree editor, and [method bake] bakes from a script. The baked data is saved with the resource. Editing a setting, the mixer's root motion track, or a clip's name, length or loop mode makes the bake stop matching the tree (see [method matches]) until it is baked again; the [AnimationNodeMotionMatching] then reports an error and plays nothing. Key values are not checked: after editing the keys of a clip, bake again.
+		[b]Baking.[/b] Baking is always explicit: the [b]Bake[/b] button at the top of the inspector bakes against the [AnimationTree] open in the AnimationTree editor, and [method bake] bakes from a script. The baked data is saved with the resource. Editing a setting, the mixer's root motion track, or a clip's name, length or loop mode makes the bake stop matching the tree (see [method matches]) until it is baked again or the edit is undone; the [AnimationNodeMotionMatching] then reports an error and plays nothing (a tree that is playing notices it at its next search). Key values are not checked: after editing the keys of a clip, bake again.
 		The inspector also shows the state of the bake: "Not baked", or the number of clips, frames and features per frame and the size of the table, with a warning when the bake does not match the [AnimationTree] open in the AnimationTree editor.
 	</description>
 	<tutorials>
@@ -19,7 +19,7 @@
 			<param index="0" name="mixer" type="AnimationMixer" />
 			<description>
 				Samples the clips listed in [member animations] from [param mixer] on its [Skeleton3D] and replaces the baked data with the result. Returns [constant OK] on success. On failure returns [constant FAILED], keeps the previous baked data and lists the problems in [method get_bake_errors]. A bake fails when the mixer has no [member AnimationMixer.root_motion_track], the track does not point at a bone of a [Skeleton3D], the mixer does not have one of the [member animations], the skeleton does not have one of the [member feature_bones], [member animations], [member feature_bones] or [member trajectory_times] is empty, a trajectory time or the [member sample_rate] is not positive, a clip is shorter than two samples, the table would be too large, or no frame of the whole database can be chosen.
-				Emits [signal Resource.changed] when the baked data is replaced. Do not call it while [param mixer] is processing, for example from a thread processing the tree.
+				Emits [signal Resource.changed] when the baked data is replaced. Do not call it while any [AnimationTree] that uses this database is processing, for example from a thread processing a tree: every tree sharing the database reads the baked data.
 			</description>
 		</method>
 		<method name="clear_baked">
@@ -69,7 +69,7 @@
 			<param index="0" name="clip" type="int" />
 			<param index="1" name="time" type="float" />
 			<description>
-				Returns the baked frame of the clip at index [param clip] nearest to [param time], in seconds from the start of the clip. The time wraps in a looping clip and is clamped to the clip in others. Returns [code]-1[/code] and prints an error when [param clip] is out of range.
+				Returns the baked frame of the clip at index [param clip] nearest to [param time], in seconds from the start of the clip, at the sample rate of the bake (which stays the one used for baking if [member sample_rate] is edited since). The time wraps in a looping clip and is clamped to the clip in others. Returns [code]-1[/code] and prints an error when [param clip] is out of range.
 			</description>
 		</method>
 		<method name="get_frame_clip" qualifiers="const">
@@ -103,7 +103,7 @@
 			<return type="float" />
 			<param index="0" name="frame" type="int" />
 			<description>
-				Returns the time of the baked frame [param frame] in its clip, in seconds from the start of the clip. Returns [code]0.0[/code] when [param frame] is out of range.
+				Returns the time of the baked frame [param frame] in its clip, in seconds from the start of the clip, at the sample rate of the bake (which stays the one used for baking if [member sample_rate] is edited since). Returns [code]0.0[/code] when [param frame] is out of range.
 			</description>
 		</method>
 		<method name="is_baked" qualifiers="const">
@@ -122,7 +122,7 @@
 	</methods>
 	<members>
 		<member name="_baked" type="Dictionary" setter="_set_baked_storage" getter="_get_baked_storage" default="{}">
-			The baked data as it is saved with the resource: the normalized feature table, the normalization, the clips, the root velocities and the fingerprint. It is not shown in the inspector and is not meant to be edited; use [method bake] or [method clear_baked] instead. Data whose sizes are inconsistent is rejected with an error.
+			The baked data as it is saved with the resource: the normalized feature table, the normalization, the clips, the root velocities, the sample rate of the bake and the fingerprint. Data saved without the sample rate uses [member sample_rate]. It is not shown in the inspector and is not meant to be edited; use [method bake] or [method clear_baked] instead. Data whose sizes are inconsistent is rejected with an error.
 		</member>
 		<member name="animations" type="StringName[]" setter="set_animations" getter="get_animations" default="[]">
 			The names of the clips to choose from, as the [AnimationMixer] knows them: [code]"library/name"[/code], or just [code]"name"[/code] for the default library. The order of the list is the order of the baked clips. The movement of each clip is read from its track for the [member AnimationMixer.root_motion_track].

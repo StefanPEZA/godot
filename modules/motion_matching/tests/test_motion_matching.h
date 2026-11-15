@@ -42,6 +42,8 @@
 #include "core/os/os.h"
 #include "scene/3d/node_3d.h"
 #include "scene/3d/skeleton_3d.h"
+#include "scene/animation/animation_blend_tree.h"
+#include "scene/animation/animation_node_state_machine.h"
 #include "scene/animation/animation_tree.h"
 #include "scene/main/scene_tree.h"
 #include "scene/main/window.h"
@@ -468,6 +470,33 @@ TEST_CASE("[MotionMatching] Baked data survives save and load") {
 	CHECK(loaded->find_best(query.ptr(), 0) == 5);
 }
 
+TEST_CASE("[MotionMatching] Frame times use the baked sample rate") {
+	Ref<MotionMatchingDatabase> db = make_table(); // Baked while the setting is 30 Hz.
+	db->set_sample_rate(15.0f); // Edited after the bake.
+	CHECK(db->get_frame_time(5) == doctest::Approx(1.0 / 30.0));
+	CHECK(db->get_frame_at(1, 1.6 / 30.0) == 6);
+	CHECK(db->get_frame_at(0, 5.0 / 30.0) == 1);
+
+	// The baked rate is stored with the data.
+	Dictionary storage = db->get("_baked");
+	Ref<MotionMatchingDatabase> copy;
+	copy.instantiate();
+	copy->set_sample_rate(15.0f);
+	copy->set("_baked", storage);
+	REQUIRE(copy->is_baked());
+	CHECK(copy->get_frame_time(5) == doctest::Approx(1.0 / 30.0));
+	CHECK(copy->get_frame_at(1, 1.6 / 30.0) == 6);
+
+	// Data stored without the rate (saved by an earlier version) uses the setting.
+	storage.erase("sample_rate");
+	Ref<MotionMatchingDatabase> old;
+	old.instantiate();
+	old->set_sample_rate(15.0f);
+	old->set("_baked", storage);
+	REQUIRE(old->is_baked());
+	CHECK(old->get_frame_time(5) == doctest::Approx(1.0 / 15.0));
+}
+
 // The test character, built by make_character(): a Node3D added to the test SceneTree, holding
 // - a Skeleton3D "Skeleton" with the bones Root, Hips (child of Root, rest origin (0, 1, 0)),
 //   FootL and FootR (children of Hips, rest origins (0.2, -1, 0) and (-0.2, -1, 0));
@@ -759,6 +788,37 @@ TEST_CASE("[MotionMatching][SceneTree] Bake: features") {
 	CHECK(all_finite);
 }
 
+TEST_CASE("[MotionMatching][SceneTree] Bake: disabled tracks are skipped") {
+	TestCharacter character = make_character();
+	// A copy of walk_fwd whose FootL position track is disabled, as the mixer would skip it.
+	Ref<Animation> walk_fwd = character.tree->get_animation("walk_fwd");
+	Ref<Animation> copy = walk_fwd->duplicate();
+	const int foot_track = copy->find_track(NodePath("Skeleton:FootL"), Animation::TYPE_POSITION_3D);
+	REQUIRE(foot_track >= 0);
+	copy->track_set_enabled(foot_track, false);
+	character.library->add_animation("walk_fwd_no_foot_l", copy);
+
+	Ref<MotionMatchingDatabase> db = make_character_database();
+	TypedArray<StringName> animations;
+	animations.push_back(StringName("walk_fwd_no_foot_l"));
+	db->set_animations(animations);
+	REQUIRE(db->bake(character.tree) == OK);
+
+	// Near t = 0.25 the enabled track would put FootL at z = 0.3 sin(2 pi t), about 0.3; FootL keeps
+	// its rest instead, (0.2, -1, 0) under the hips at (0, 1, 0): (0.2, 0, 0) relative to the root,
+	// not moving.
+	const int frame = db->get_frame_at(0, 0.25);
+	const double t = db->get_frame_time(frame);
+	PackedFloat32Array f = _features(db, frame);
+	CHECK(f[0] == doctest::Approx(0.2));
+	CHECK(f[1] == doctest::Approx(0.0));
+	CHECK(f[2] == doctest::Approx(0.0));
+	CHECK(f[5] == doctest::Approx(0.0)); // FootL velocity z.
+	// FootR's track is still enabled and the root still moves.
+	CHECK(f[8] == doctest::Approx(-0.3 * Math::sin(Math::TAU * t)));
+	CHECK(f[18 + 1] == doctest::Approx(1.5 * 0.33).epsilon(0.01));
+}
+
 // Expects p_db->bake(p_mixer) to fail with an error containing p_text and to keep the old data.
 static void check_bake_fails(const Ref<MotionMatchingDatabase> &p_db, AnimationMixer *p_mixer, const String &p_text) {
 	INFO("Expected a bake error containing: ", p_text);
@@ -1036,13 +1096,15 @@ TEST_CASE("[MotionMatching] Trajectory build") {
 		CHECK(bad[i] == doctest::Approx(zero[i]));
 	}
 
-	// A non-finite component is replaced by zero on its own.
+	// A vector with one non-finite component is treated as zero as a whole.
 	float half_bad[12];
-	float half_zeroed[12];
 	T::build(Vector2(), Vector2(NAN, 1.0f), Vector2(), 0.27f, 0.1f, times, half_bad);
-	T::build(Vector2(), Vector2(0.0f, 1.0f), Vector2(), 0.27f, 0.1f, times, half_zeroed);
 	for (int i = 0; i < 12; i++) {
-		CHECK(half_bad[i] == doctest::Approx(half_zeroed[i]));
+		CHECK(half_bad[i] == doctest::Approx(zero[i]));
+	}
+	T::build(Vector2(1.0f, INFINITY), Vector2(), Vector2(1.0f, NAN), 0.27f, 0.1f, times, half_bad);
+	for (int i = 0; i < 12; i++) {
+		CHECK(half_bad[i] == doctest::Approx(zero[i]));
 	}
 
 	// A desired facing wins over the desired velocity; a tiny velocity does not turn the character.
@@ -1174,6 +1236,12 @@ TEST_CASE("[MotionMatching] Blend stack time") {
 	pb->advance(-1.0, *db.ptr(), blend); // A negative delta counts as zero.
 	CHECK(pb->get_entry(1).time == time_b);
 	CHECK(pb->get_entry(1).fade_elapsed == fade_b);
+	pb->advance(INFINITY, *db.ptr(), blend); // So does an infinite one.
+	CHECK(pb->get_entry_count() == 2);
+	CHECK(pb->get_entry(0).time == time_a);
+	CHECK(pb->get_entry(1).time == time_b);
+	CHECK(pb->get_entry(1).fade_elapsed == fade_b);
+	CHECK(pb->time_since_search == since);
 	// A zero delta with a zero blend time removes what any advance with that blend time removes.
 	pb->advance(0.0, *db.ptr(), 0.0);
 	CHECK(pb->get_entry_count() == 1);
@@ -1468,6 +1536,179 @@ TEST_CASE("[MotionMatching][SceneTree] Two trees share one node and one database
 	CHECK(playback_b->get_current_animation() == StringName("walk_right"));
 }
 
+TEST_CASE("[MotionMatching][SceneTree] An unused node does not stop the tree") {
+	// A Blend2 at amount 0 between walk_fwd (an AnimationNodeAnimation) and a motion matching
+	// node that has no database, or an unbaked one.
+	for (int unbaked = 0; unbaked < 2; unbaked++) {
+		const char *variant = unbaked ? "Unbaked database" : "No database";
+		INFO(variant);
+		TestCharacter character = make_character();
+		AnimationTree *tree = character.tree;
+		Ref<AnimationNodeAnimation> walk;
+		walk.instantiate();
+		walk->set_animation("walk_fwd");
+		Ref<AnimationNodeBlend2> blend;
+		blend.instantiate();
+		Ref<AnimationNodeBlendTree> blend_tree;
+		blend_tree.instantiate();
+		blend_tree->add_node("walk", walk);
+		blend_tree->add_node("mm", make_node(unbaked ? make_character_database(true) : Ref<MotionMatchingDatabase>()));
+		blend_tree->add_node("blend", blend);
+		blend_tree->connect_node("blend", 0, "walk");
+		blend_tree->connect_node("blend", 1, "mm");
+		blend_tree->connect_node("output", 0, "blend");
+		tree->set_root_animation_node(blend_tree);
+		tree->set_callback_mode_process(AnimationMixer::ANIMATION_CALLBACK_MODE_PROCESS_MANUAL);
+		tree->set_active(true);
+		tree->set("parameters/blend/blend_amount", 0.0);
+
+		bool valid = true;
+		Vector3 sum;
+		for (int i = 0; i < 60; i++) {
+			step(tree);
+			valid = valid && !tree->is_state_invalid();
+			sum += tree->get_root_motion_position();
+		}
+		CHECK(valid);
+		CHECK(sum.z == doctest::Approx(1.5).epsilon(0.05));
+
+		// Once the node is blended in, its error stops the tree as usual.
+		tree->set("parameters/blend/blend_amount", 1.0);
+		step(tree);
+		CHECK(tree->is_state_invalid());
+	}
+}
+
+TEST_CASE("[MotionMatching][SceneTree] A playback parameter of another type is replaced") {
+	// The tree keeps its parameter values when its root changes, so after a state machine root
+	// is replaced by a motion matching node, `parameters/playback` still holds the state
+	// machine's playback.
+	TestCharacter character = make_character();
+	AnimationTree *tree = character.tree;
+	Ref<MotionMatchingDatabase> db = make_character_database(true);
+	REQUIRE(db->bake(tree) == OK);
+	Ref<AnimationNodeStateMachine> state_machine;
+	state_machine.instantiate();
+	tree->set_root_animation_node(state_machine);
+	tree->set_callback_mode_process(AnimationMixer::ANIMATION_CALLBACK_MODE_PROCESS_MANUAL);
+	Ref<AnimationNodeStateMachinePlayback> state_machine_playback = tree->get("parameters/playback");
+	CHECK(state_machine_playback.is_valid());
+
+	tree->set_root_animation_node(make_node(db));
+	Ref<AnimationNodeStateMachinePlayback> kept = tree->get("parameters/playback");
+	CHECK(kept.is_valid());
+	tree->set_active(true);
+	tree->set("parameters/desired_facing", Vector3(0, 0, 1));
+	tree->set("parameters/desired_velocity", Vector3(0, 0, 1.5));
+	settle(tree, 1.5);
+
+	Ref<AnimationNodeMotionMatchingPlayback> playback = tree->get("parameters/playback");
+	CHECK(playback.is_valid());
+	CHECK_FALSE(tree->is_state_invalid());
+	if (playback.is_valid()) {
+		CHECK(playback->get_current_animation() == StringName("walk_fwd"));
+	}
+	CHECK(tree->get_root_motion_position().z > 0.0f);
+}
+
+TEST_CASE("[MotionMatching][SceneTree] The clip end forces one search per entry") {
+	// With a trajectory time shorter than the blend time, the best frame can itself be within
+	// blend_time of the end of "stop". The desired velocity is chosen so that it is.
+	TestCharacter character = make_character();
+	AnimationTree *tree = character.tree;
+	Ref<MotionMatchingDatabase> db = make_character_database();
+	TypedArray<StringName> stop_idle;
+	stop_idle.push_back(StringName("stop"));
+	stop_idle.push_back(StringName("idle"));
+	db->set_animations(stop_idle);
+	PackedFloat32Array short_times;
+	short_times.push_back(0.2f);
+	db->set_trajectory_times(short_times);
+	REQUIRE(db->bake(tree) == OK);
+	REQUIRE(db->get_clip(0).name == StringName("stop"));
+	Ref<AnimationNodeMotionMatching> node = make_node(db);
+	node->set_blend_time(0.3);
+	// Long enough that no regular search pushes before the forced one's entry has faded in
+	// (the regular searches still run: one at 0.5 s).
+	node->set_search_interval(0.5);
+	Ref<AnimationNodeMotionMatchingPlayback> playback = start_tree(tree, node);
+	if (playback.is_null()) {
+		return;
+	}
+	tree->set("parameters/desired_velocity", Vector3(0, 0, -0.8));
+	settle(tree, 0.1);
+	const double stop_length = db->get_clip(0).length;
+	playback->reset();
+	playback->push(0, "stop", stop_length - 0.35);
+
+	int pushes = 0;
+	bool pushed_before = false;
+	bool consecutive = false;
+	bool faded_in = false;
+	for (int i = 0; i < 60; i++) {
+		step(tree);
+		if (playback->is_empty()) {
+			CHECK_FALSE(playback->is_empty());
+			break;
+		}
+		const int newest = playback->get_entry_count() - 1;
+		const bool pushed = playback->get_entry(newest).fade_elapsed == 0.0; // Pushed during this step.
+		consecutive = consecutive || (pushed && pushed_before);
+		pushed_before = pushed;
+		if (pushed) {
+			pushes++;
+		} else if (pushes > 0 && playback->get_entry_weight(newest, node->get_blend_time()) == doctest::Approx(1.0f)) {
+			faded_in = true;
+		}
+	}
+	CHECK(pushes >= 1);
+	CHECK_FALSE(consecutive);
+	CHECK(faded_in);
+}
+
+// Bakes p_db for p_character's tree and walks, then makes an edit after the bake (p_edit(true)):
+// within one search interval the node stops and reports it. Undoing the edit (p_edit(false))
+// plays again without a bake.
+template <typename F>
+static void check_edit_after_bake(TestCharacter &p_character, const Ref<MotionMatchingDatabase> &p_db, F p_edit) {
+	AnimationTree *tree = p_character.tree;
+	REQUIRE(p_db->bake(tree) == OK);
+	Ref<AnimationNodeMotionMatching> node = make_node(p_db);
+	Ref<AnimationNodeMotionMatchingPlayback> playback = start_tree(tree, node);
+	if (playback.is_null()) {
+		return;
+	}
+	tree->set("parameters/desired_velocity", Vector3(0, 0, 1.5));
+	settle(tree, 1.5);
+	CHECK_FALSE(tree->is_state_invalid());
+	CHECK_FALSE(playback->is_empty());
+	const uint32_t version = p_db->get_bake_version();
+
+	p_edit(true);
+	CHECK_FALSE(p_db->matches(tree));
+	const int interval_steps = (int)Math::ceil(node->get_search_interval() * 60.0) + 1;
+	for (int i = 0; i < interval_steps; i++) {
+		step(tree);
+	}
+	CHECK(tree->is_state_invalid());
+	CHECK(playback->is_empty());
+	CHECK(has_error(tree, "Bake"));
+	for (int i = 0; i < 10; i++) {
+		step(tree);
+		CHECK(tree->is_state_invalid());
+		CHECK(tree->get_root_motion_position() == Vector3());
+	}
+	CHECK(playback->is_empty());
+
+	p_edit(false);
+	CHECK(p_db->matches(tree));
+	settle(tree, 0.5);
+	CHECK(p_db->get_bake_version() == version);
+	CHECK_FALSE(tree->is_state_invalid());
+	check_stack(playback, p_db, node->get_blend_time());
+	CHECK(tree->get_root_motion_position().z > 0.0f);
+}
+
 TEST_CASE("[MotionMatching][SceneTree] Errors and restarts") {
 	SUBCASE("No database") {
 		TestCharacter character = make_character();
@@ -1529,6 +1770,19 @@ TEST_CASE("[MotionMatching][SceneTree] Errors and restarts") {
 		CHECK(playback->is_empty());
 		CHECK(first.tree->is_state_invalid());
 		CHECK(has_error(first.tree, "Bake"));
+	}
+
+	SUBCASE("The sample rate edited after the bake") {
+		TestCharacter character = make_character();
+		Ref<MotionMatchingDatabase> db = make_character_database(true);
+		check_edit_after_bake(character, db, [&](bool p_apply) { db->set_sample_rate(p_apply ? 24.0f : 30.0f); });
+	}
+
+	SUBCASE("A clip's length edited in the tree after the bake") {
+		TestCharacter character = make_character();
+		Ref<MotionMatchingDatabase> db = make_character_database(true);
+		Ref<Animation> walk_fwd = character.tree->get_animation("walk_fwd");
+		check_edit_after_bake(character, db, [&](bool p_apply) { walk_fwd->set_length(p_apply ? 0.9 : 1.0); });
 	}
 
 	SUBCASE("Re-bake while walking") {
@@ -1626,6 +1880,13 @@ TEST_CASE("[MotionMatching][SceneTree] Errors and restarts") {
 		for (int i = 0; i < MIN(count, playback->get_entry_count()); i++) {
 			CHECK(playback->get_entry(i).time == times[i]);
 		}
+		// So does an infinite delta: no time becomes NaN.
+		tree->advance(INFINITY);
+		CHECK(playback->get_entry_count() == count);
+		for (int i = 0; i < MIN(count, playback->get_entry_count()); i++) {
+			CHECK(playback->get_entry(i).time == times[i]);
+		}
+		check_stack(playback, db, node->get_blend_time());
 
 		// Non-finite input counts as zero.
 		tree->set("parameters/desired_velocity", Vector3(NAN, 0, INFINITY));

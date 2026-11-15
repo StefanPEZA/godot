@@ -89,6 +89,13 @@ class ClipSampler {
 		return transform;
 	}
 
+	// The track of p_path and p_type, or -1 when there is none or it is disabled: the mixer skips
+	// disabled tracks, so the bone then keeps its rest, as it does when playing.
+	int _find_enabled_track(const NodePath &p_path, Animation::TrackType p_type) const {
+		const int track = animation->find_track(p_path, p_type);
+		return track >= 0 && animation->track_is_enabled(track) ? track : -1;
+	}
+
 	// A time inside the clip: wrapped in a looping clip, clamped in another.
 	double _clip_time(double p_time) const {
 		if (loop) {
@@ -112,9 +119,9 @@ public:
 			Vector<StringName> subnames;
 			subnames.push_back(skeleton->get_bone_name(bone));
 			const NodePath path(names, subnames, p_skeleton_path.is_absolute());
-			tracks[bone].position = animation->find_track(path, Animation::TYPE_POSITION_3D);
-			tracks[bone].rotation = animation->find_track(path, Animation::TYPE_ROTATION_3D);
-			tracks[bone].scale = animation->find_track(path, Animation::TYPE_SCALE_3D);
+			tracks[bone].position = _find_enabled_track(path, Animation::TYPE_POSITION_3D);
+			tracks[bone].rotation = _find_enabled_track(path, Animation::TYPE_ROTATION_3D);
+			tracks[bone].scale = _find_enabled_track(path, Animation::TYPE_SCALE_3D);
 		}
 		root_end = _model_transform(root_bone, length);
 		cycle = root_end * _model_transform(root_bone, 0.0).affine_inverse();
@@ -370,6 +377,7 @@ Error MotionMatchingBaker::bake(const MotionMatchingDatabase &p_database, Animat
 		}
 	}
 
+	r_data.sample_rate = sample_rate;
 	r_data.fingerprint = compute_fingerprint(p_database, p_mixer);
 	return OK;
 }

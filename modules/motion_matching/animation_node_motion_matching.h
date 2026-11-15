@@ -62,6 +62,7 @@ class AnimationNodeMotionMatching : public AnimationRootNode {
 
 	SearchResult _search(const AnimationNodeMotionMatchingPlayback &p_playback, const Vector3 &p_desired_velocity, const Vector3 &p_desired_facing, PackedVector3Array &r_trajectory) const;
 	NodeTimeInfo _make_time_info(const AnimationNodeMotionMatchingPlayback &p_playback, double p_delta) const;
+	void _report_mismatch(ProcessState &p_process_state, AnimationNodeInstance &p_instance, const MotionMatchingDatabase &p_database);
 
 protected:
 	static void _bind_methods();
