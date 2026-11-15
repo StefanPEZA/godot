@@ -1437,6 +1437,45 @@ TEST_CASE("[SceneTree][VFX] Operators: a removed operator keeps its value") {
 	memdelete(instance);
 }
 
+TEST_CASE("[SceneTree][VFX] Operators: an instance never falls back to a stale constant") {
+	MessageQueue::get_singleton()->flush();
+	ConstantGraph graph;
+	VFXInstance3D *instance = add_instance(graph.system);
+	MessageQueue::get_singleton()->flush();
+	const Ref<ShaderMaterial> material = process_material(instance, 0);
+	VFX_REQUIRE(material.is_valid());
+	graph.op->set_input_constant("a", Vector4(4, 0, 0, 0));
+	CHECK(material->get_shader_parameter("o1_a") == Variant(4.0));
+
+	// Removed: the compile fails and the material keeps 4. An edit of the removed operator reaches
+	// nobody.
+	graph.emitter->remove_operator(1);
+	MessageQueue::get_singleton()->flush();
+	graph.op->set_input_constant("a", Vector4(8, 0, 0, 0));
+	CHECK(material->get_shader_parameter("o1_a") == Variant(4.0));
+
+	// Put back, with the same code: nothing is announced, the system's snapshot holds 8 and the
+	// material reads the live 8.
+	graph.emitter->add_operator(graph.op, 1);
+	MessageQueue::get_singleton()->flush();
+	CHECK(graph.system->get_emitter_errors(0).is_empty());
+	CHECK(material->get_shader_parameter("o1_a") == Variant(8.0));
+
+	// Removed again: the instance keeps the latest value, not the older one it was given in between.
+	graph.emitter->remove_operator(1);
+	MessageQueue::get_singleton()->flush();
+	CHECK_FALSE(graph.system->get_emitter_errors(0).is_empty());
+	CHECK(material->get_shader_parameter("o1_a") == Variant(8.0));
+
+	// The same as a new instance.
+	VFXInstance3D *later = add_instance(graph.system);
+	const Ref<ShaderMaterial> later_material = process_material(later, 0);
+	VFX_REQUIRE(later_material.is_valid());
+	CHECK(later_material->get_shader_parameter("o1_a") == Variant(8.0));
+	memdelete(later);
+	memdelete(instance);
+}
+
 // The system the input operators are read in: one parameter of every type an operator can read.
 static Ref<VFXSystem> make_input_system() {
 	Ref<VFXSystem> system;
@@ -2907,6 +2946,109 @@ TEST_CASE("[SceneTree][VFX] Operators: sampling operators follow a renamed param
 	CHECK_FALSE(gradient->rename_parameter("other", "another"));
 	CHECK(gradient->rename_parameter("fade", "tint"));
 	CHECK(gradient->get_parameter_name() == StringName("tint"));
+}
+
+TEST_CASE("[SceneTree][VFX] Operators: a Texture parameter cannot feed a sampler") {
+	Ref<VFXOperatorSampleCurve> curve;
+	curve.instantiate();
+	curve->set_curve(make_curve());
+	curve->set_parameter_name("image");
+	{
+		MathGraph graph(curve, VFXBlock::STAGE_UPDATE);
+		graph.system->add_parameter("image", VFXSystem::PARAM_TEXTURE, Variant());
+		CHECK(has_error_containing(graph.compile().errors, "Sample Curve: Parameter image is a Texture, not a Curve."));
+	}
+
+	Ref<VFXOperatorSampleGradient> gradient;
+	gradient.instantiate();
+	gradient->set_gradient(make_gradient());
+	gradient->set_parameter_name("image");
+	{
+		MathGraph graph(gradient, VFXBlock::STAGE_INIT);
+		graph.system->add_parameter("image", VFXSystem::PARAM_TEXTURE, Variant());
+		CHECK(has_error_containing(graph.compile().errors, "Sample Gradient: Parameter image is a Texture, not a Gradient."));
+	}
+}
+
+TEST_CASE("[SceneTree][VFX] Operators: Noise needs a position") {
+	Ref<VFXOperatorNoise> noise;
+	noise.instantiate();
+	for (const VFXBlock::Stage stage : { VFXBlock::STAGE_INIT, VFXBlock::STAGE_UPDATE }) {
+		CAPTURE(int(stage));
+		// The graph links the position (a required input); with it unlinked the compile fails.
+		MathGraph graph(noise, stage);
+		VFXCompileResult result = graph.compile();
+		INFO(String("; ").join(result.errors));
+		CHECK(result.errors.is_empty());
+		noise->clear_input_link("position");
+		result = graph.compile();
+		CHECK(has_error_containing(result.errors, "Noise: Input position must be connected."));
+		// Frequency and offset have defaults and are not required.
+		CHECK_FALSE(has_error_containing(result.errors, "Input frequency"));
+		CHECK_FALSE(has_error_containing(result.errors, "Input offset"));
+	}
+}
+
+TEST_CASE("[SceneTree][VFX] Operators: toggling Noise vector changes its ports") {
+	Ref<VFXOperatorNoise> noise;
+	noise.instantiate();
+	LocalVector<VFXOperator::Port> ports;
+	noise->get_output_ports(ports);
+	VFX_REQUIRE(ports.size() == 1);
+	CHECK(ports[0].type == VFXOperator::PORT_FLOAT);
+
+	SIGNAL_WATCH(noise.ptr(), "changed");
+	SIGNAL_WATCH(noise.ptr(), "property_list_changed");
+	noise->set_vector(true);
+	SIGNAL_CHECK("changed", { {} });
+	SIGNAL_CHECK("property_list_changed", { {} });
+	ports.clear();
+	noise->get_output_ports(ports);
+	VFX_REQUIRE(ports.size() == 1);
+	CHECK(ports[0].type == VFXOperator::PORT_VECTOR3);
+
+	// The same value is nothing.
+	noise->set_vector(true);
+	SIGNAL_CHECK_FALSE("changed");
+	SIGNAL_CHECK_FALSE("property_list_changed");
+
+	noise->set_vector(false);
+	SIGNAL_CHECK("changed", { {} });
+	SIGNAL_CHECK("property_list_changed", { {} });
+	ports.clear();
+	noise->get_output_ports(ports);
+	VFX_REQUIRE(ports.size() == 1);
+	CHECK(ports[0].type == VFXOperator::PORT_FLOAT);
+	SIGNAL_UNWATCH(noise.ptr(), "property_list_changed");
+	SIGNAL_UNWATCH(noise.ptr(), "changed");
+}
+
+TEST_CASE("[SceneTree][VFX] Operators: a curve set after compiling is sampled") {
+	Ref<VFXSystem> system = make_input_system();
+	Ref<VFXEmitter> emitter = make_emitter();
+	system->add_emitter(emitter);
+	Ref<VFXOperatorSampleCurve> op;
+	op.instantiate();
+	emitter->add_operator(op, 1);
+	add_sink(emitter, VFXBlock::STAGE_UPDATE, 1, "value", VFXOperator::PORT_FLOAT);
+
+	// Compiled without a curve: nothing to sample, no shader yet.
+	CHECK(has_error_containing(system->get_emitter_errors(0), "Sample Curve: No curve."));
+	MessageQueue::get_singleton()->flush();
+
+	SIGNAL_WATCH(op.ptr(), "changed");
+	const Ref<Curve> curve = make_curve();
+	op->set_curve(curve);
+	SIGNAL_CHECK("changed", { {} });
+	MessageQueue::get_singleton()->flush();
+
+	CHECK(system->get_emitter_errors(0).is_empty());
+	const Ref<Shader> shader = system->get_emitter_shader(0);
+	VFX_REQUIRE(shader.is_valid());
+	CHECK(shader->get_code().contains("= texture(t_0, vec2(o1_t, 0.0)).r;"));
+	CHECK(shader->get_default_texture_parameter("t_0") == Ref<Texture>(op->get_curve_texture()));
+	CHECK(op->get_curve_texture()->get_curve() == curve);
+	SIGNAL_UNWATCH(op.ptr(), "changed");
 }
 
 // The operator type a block property is read as when it is linked, as the graph offers it

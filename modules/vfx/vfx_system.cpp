@@ -376,6 +376,17 @@ LocalVector<VFXUsedConstant> VFXSystem::get_emitter_constant_snapshot(int p_inde
 	return ret;
 }
 
+LocalVector<VFXUsedConstant> VFXSystem::peek_emitter_constant_snapshot(int p_index) const {
+	LocalVector<VFXUsedConstant> ret;
+	ERR_FAIL_INDEX_V(p_index, emitters.size(), ret);
+	MutexLock lock(cache_mutex);
+	const EmitterShader *entry = shader_cache.getptr(emitters[p_index]->get_instance_id());
+	if (entry) {
+		ret = entry->result.constants;
+	}
+	return ret;
+}
+
 void VFXSystem::recompile_now() {
 	bool changed = false;
 	{

@@ -234,6 +234,8 @@ void VFXOperatorNoise::set_vector(bool p_vector) {
 		return;
 	}
 	vector = p_vector;
+	// The output port changes its type.
+	notify_property_list_changed();
 	emit_changed();
 }
 
