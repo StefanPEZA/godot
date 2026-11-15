@@ -30,6 +30,7 @@
 
 #include "register_types.h"
 
+#include "animation_node_motion_matching.h"
 #include "motion_matching_database.h"
 #include "motion_matching_playback.h"
 
@@ -42,6 +43,7 @@ void initialize_motion_matching_module(ModuleInitializationLevel p_level) {
 
 	GDREGISTER_CLASS(MotionMatchingDatabase);
 	GDREGISTER_CLASS(AnimationNodeMotionMatchingPlayback);
+	GDREGISTER_CLASS(AnimationNodeMotionMatching);
 }
 
 void uninitialize_motion_matching_module(ModuleInitializationLevel p_level) {

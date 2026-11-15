@@ -30,6 +30,7 @@
 
 #pragma once
 
+#include "../animation_node_motion_matching.h"
 #include "../motion_matching_baker.h"
 #include "../motion_matching_database.h"
 #include "../motion_matching_playback.h"
@@ -1150,6 +1151,440 @@ TEST_CASE("[MotionMatching] Playback is local to the scene") {
 	CHECK(pb->search_requested);
 	pb->push(0, "a", 0.25);
 	CHECK(pb->get_current_time() == doctest::Approx(0.25));
+}
+
+TEST_CASE("[MotionMatching] Node defaults and parameters") {
+	Ref<AnimationNodeMotionMatching> node;
+	node.instantiate();
+	CHECK(node->get_database().is_null());
+	CHECK(node->get_blend_time() == doctest::Approx(0.3));
+	CHECK(node->get_search_interval() == doctest::Approx(0.1));
+	CHECK(node->get_velocity_halflife() == doctest::Approx(0.25));
+	CHECK(node->get_facing_halflife() == doctest::Approx(0.15));
+	CHECK(node->get_caption() == "MotionMatching");
+
+	LocalVector<PropertyInfo> parameters;
+	node->get_parameter_list(&parameters);
+	bool has_playback = false;
+	bool has_velocity = false;
+	bool has_facing = false;
+	for (const PropertyInfo &parameter : parameters) {
+		if (parameter.name == "playback") {
+			has_playback = true;
+			CHECK(parameter.type == Variant::OBJECT);
+			CHECK(parameter.hint == PROPERTY_HINT_RESOURCE_TYPE);
+			CHECK(parameter.hint_string == "AnimationNodeMotionMatchingPlayback");
+			CHECK(parameter.usage == (PROPERTY_USAGE_EDITOR | PROPERTY_USAGE_ALWAYS_DUPLICATE));
+		} else if (parameter.name == "desired_velocity") {
+			has_velocity = true;
+			CHECK(parameter.type == Variant::VECTOR3);
+		} else if (parameter.name == "desired_facing") {
+			has_facing = true;
+			CHECK(parameter.type == Variant::VECTOR3);
+		}
+	}
+	CHECK(has_playback);
+	CHECK(has_velocity);
+	CHECK(has_facing);
+	CHECK(node->get_parameter_default_value("desired_velocity") == Variant(Vector3()));
+	CHECK(node->get_parameter_default_value("desired_facing") == Variant(Vector3()));
+	// A new playback each time: trees sharing the node never share one.
+	Ref<AnimationNodeMotionMatchingPlayback> first = node->get_parameter_default_value("playback");
+	Ref<AnimationNodeMotionMatchingPlayback> second = node->get_parameter_default_value("playback");
+	CHECK(first.is_valid());
+	CHECK(second.is_valid());
+	CHECK(first != second);
+	CHECK(node->is_parameter_read_only("playback"));
+	CHECK_FALSE(node->is_parameter_read_only("desired_velocity"));
+}
+
+// The node tests: p_node becomes the root of the character's tree, which is processed manually
+// and stepped at 60 Hz. The fixture's clips are strafes (the root never turns), so the desired
+// facing is +Z. Returns the tree's playback.
+static Ref<AnimationNodeMotionMatchingPlayback> start_tree(AnimationTree *p_tree, const Ref<AnimationNodeMotionMatching> &p_node) {
+	p_tree->set_root_animation_node(p_node);
+	p_tree->set_callback_mode_process(AnimationMixer::ANIMATION_CALLBACK_MODE_PROCESS_MANUAL);
+	p_tree->set_active(true);
+	p_tree->set("parameters/desired_facing", Vector3(0, 0, 1));
+	Ref<AnimationNodeMotionMatchingPlayback> playback = p_tree->get("parameters/playback");
+	CHECK(playback.is_valid());
+	return playback;
+}
+
+static Ref<AnimationNodeMotionMatching> make_node(const Ref<MotionMatchingDatabase> &p_db) {
+	Ref<AnimationNodeMotionMatching> node;
+	node.instantiate();
+	node->set_database(p_db);
+	return node;
+}
+
+static void step(AnimationTree *p_tree) {
+	p_tree->advance(1.0 / 60.0);
+}
+
+static void settle(AnimationTree *p_tree, double p_seconds) {
+	const int steps = (int)Math::round(p_seconds * 60.0);
+	for (int i = 0; i < steps; i++) {
+		step(p_tree);
+	}
+}
+
+// The stack is not empty, its weights sum to 1 and every entry's time is inside its clip.
+static void check_stack(const Ref<AnimationNodeMotionMatchingPlayback> &p_playback, const Ref<MotionMatchingDatabase> &p_db, double p_blend_time) {
+	CHECK(p_playback->get_entry_count() >= 1);
+	float sum = 0.0f;
+	for (int i = 0; i < p_playback->get_entry_count(); i++) {
+		sum += p_playback->get_entry_weight(i, p_blend_time);
+		const AnimationNodeMotionMatchingPlayback::Entry &entry = p_playback->get_entry(i);
+		CHECK(entry.time >= 0.0);
+		CHECK(entry.time <= p_db->get_clip(entry.clip).length);
+	}
+	CHECK(sum == doctest::Approx(1.0f));
+}
+
+static bool has_error(AnimationTree *p_tree, const String &p_text) {
+	const AnimationNode::InvalidInstance *invalid = p_tree->get_invalid_instances().getptr("parameters/");
+	if (invalid == nullptr) {
+		return false;
+	}
+	for (const String &error : invalid->errors) {
+		if (error.contains(p_text)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+TEST_CASE("[MotionMatching][SceneTree] The desired velocity selects the clip") {
+	TestCharacter character = make_character();
+	Ref<MotionMatchingDatabase> db = make_character_database(true);
+	REQUIRE(db->bake(character.tree) == OK);
+	AnimationTree *tree = character.tree;
+	Ref<AnimationNodeMotionMatchingPlayback> playback = start_tree(tree, make_node(db));
+	if (playback.is_null()) {
+		return;
+	}
+
+	settle(tree, 1.0);
+	CHECK(playback->get_current_animation() == StringName("idle"));
+	tree->set("parameters/desired_velocity", Vector3(0, 0, 1.5));
+	settle(tree, 1.5);
+	CHECK(playback->get_current_animation() == StringName("walk_fwd"));
+	tree->set("parameters/desired_velocity", Vector3(1.5, 0, 0));
+	settle(tree, 1.5);
+	CHECK(playback->get_current_animation() == StringName("walk_right"));
+	tree->set("parameters/desired_velocity", Vector3());
+	settle(tree, 2.5);
+	CHECK(playback->get_current_animation() == StringName("idle"));
+	CHECK(playback->get_desired_trajectory().size() == 3);
+}
+
+TEST_CASE("[MotionMatching][SceneTree] Root motion follows the desired velocity") {
+	TestCharacter character = make_character();
+	Ref<MotionMatchingDatabase> db = make_character_database(true);
+	REQUIRE(db->bake(character.tree) == OK);
+	AnimationTree *tree = character.tree;
+	Ref<AnimationNodeMotionMatchingPlayback> playback = start_tree(tree, make_node(db));
+
+	tree->set("parameters/desired_velocity", Vector3(0, 0, 1.5));
+	settle(tree, 1.5);
+	Vector3 sum;
+	for (int i = 0; i < 60; i++) {
+		step(tree);
+		sum += tree->get_root_motion_position();
+	}
+	CHECK(sum.z == doctest::Approx(1.5).epsilon(0.05));
+	CHECK(Math::abs(sum.x) < 0.05);
+}
+
+TEST_CASE("[MotionMatching][SceneTree] Search cadence and clip end") {
+	TestCharacter character = make_character();
+	Ref<MotionMatchingDatabase> db = make_character_database(true);
+	REQUIRE(db->bake(character.tree) == OK);
+	AnimationTree *tree = character.tree;
+	Ref<AnimationNodeMotionMatching> node = make_node(db);
+	node->set_search_interval(0.5);
+	Ref<AnimationNodeMotionMatchingPlayback> playback = start_tree(tree, node);
+	if (playback.is_null()) {
+		return;
+	}
+
+	// The search runs at the interval, not every frame.
+	tree->set("parameters/desired_velocity", Vector3(0, 0, 1.5));
+	settle(tree, 1.5);
+	int searches = 0;
+	for (int i = 0; i < 120; i++) {
+		const double before = playback->time_since_search;
+		step(tree);
+		if (playback->time_since_search < before) {
+			searches++;
+		}
+	}
+	CHECK(searches >= 3);
+	CHECK(searches <= 5);
+
+	// A requested search runs on the next step, whatever the timer says.
+	for (int i = 0; i < 60 && playback->time_since_search != 0.0; i++) {
+		step(tree);
+	}
+	step(tree);
+	step(tree);
+	CHECK(playback->time_since_search == doctest::Approx(2.0 / 60.0));
+	playback->request_search();
+	CHECK(playback->search_requested);
+	step(tree);
+	CHECK(playback->time_since_search == 0.0);
+	CHECK_FALSE(playback->search_requested);
+
+	// The end of a clip that does not loop forces a jump.
+	TestCharacter second = make_character();
+	Ref<MotionMatchingDatabase> stop_db = make_character_database();
+	TypedArray<StringName> stop_idle;
+	stop_idle.push_back(StringName("stop"));
+	stop_idle.push_back(StringName("idle"));
+	stop_db->set_animations(stop_idle);
+	REQUIRE(stop_db->bake(second.tree) == OK);
+	REQUIRE(stop_db->get_clip(0).name == StringName("stop"));
+	Ref<AnimationNodeMotionMatching> stop_node = make_node(stop_db);
+	Ref<AnimationNodeMotionMatchingPlayback> stop_playback = start_tree(second.tree, stop_node);
+	if (stop_playback.is_null()) {
+		return;
+	}
+	settle(second.tree, 0.1);
+	const double stop_length = stop_db->get_clip(0).length;
+	const double blend_time = stop_node->get_blend_time();
+	stop_playback->reset();
+	stop_playback->push(0, "stop", stop_length - 0.35);
+	bool reached_end = false;
+	for (int i = 0; i < 12; i++) {
+		step(second.tree);
+		for (int j = 0; j < stop_playback->get_entry_count(); j++) {
+			const AnimationNodeMotionMatchingPlayback::Entry &entry = stop_playback->get_entry(j);
+			CHECK(entry.time >= 0.0);
+			CHECK(entry.time <= stop_db->get_clip(entry.clip).length);
+			if (entry.animation == StringName("stop") && stop_length - entry.time <= blend_time) {
+				// Within blend_time of the end of "stop": the newest entry has left it.
+				reached_end = true;
+				CHECK(stop_playback->get_current_animation() == StringName("idle"));
+			}
+		}
+	}
+	CHECK(reached_end);
+	CHECK(stop_playback->get_current_animation() == StringName("idle"));
+}
+
+TEST_CASE("[MotionMatching][SceneTree] Two trees share one node and one database") {
+	TestCharacter a = make_character();
+	TestCharacter b = make_character();
+	Ref<MotionMatchingDatabase> db = make_character_database(true);
+	REQUIRE(db->bake(a.tree) == OK);
+	CHECK(db->matches(b.tree));
+	Ref<AnimationNodeMotionMatching> node = make_node(db);
+	Ref<AnimationNodeMotionMatchingPlayback> playback_a = start_tree(a.tree, node);
+	Ref<AnimationNodeMotionMatchingPlayback> playback_b = start_tree(b.tree, node);
+	if (playback_a.is_null() || playback_b.is_null()) {
+		return;
+	}
+	CHECK(playback_a != playback_b);
+
+	a.tree->set("parameters/desired_velocity", Vector3(0, 0, 1.5));
+	b.tree->set("parameters/desired_velocity", Vector3(1.5, 0, 0));
+	for (int i = 0; i < 90; i++) { // 1.5 s each, interleaved.
+		step(a.tree);
+		step(b.tree);
+	}
+	CHECK(playback_a->get_current_animation() == StringName("walk_fwd"));
+	CHECK(playback_b->get_current_animation() == StringName("walk_right"));
+}
+
+TEST_CASE("[MotionMatching][SceneTree] Errors and restarts") {
+	SUBCASE("No database") {
+		TestCharacter character = make_character();
+		AnimationTree *tree = character.tree;
+		Ref<AnimationNodeMotionMatchingPlayback> playback = start_tree(tree, make_node(Ref<MotionMatchingDatabase>()));
+		if (playback.is_null()) {
+			return;
+		}
+		tree->set("parameters/desired_velocity", Vector3(0, 0, 1.5));
+		for (int i = 0; i < 10; i++) {
+			step(tree);
+			CHECK(tree->get_root_motion_position() == Vector3());
+		}
+		CHECK(playback->is_empty());
+		CHECK(tree->is_state_invalid());
+		CHECK(has_error(tree, "No database"));
+	}
+
+	SUBCASE("Unbaked database") {
+		TestCharacter character = make_character();
+		AnimationTree *tree = character.tree;
+		Ref<MotionMatchingDatabase> db = make_character_database(true);
+		Ref<AnimationNodeMotionMatchingPlayback> playback = start_tree(tree, make_node(db));
+		if (playback.is_null()) {
+			return;
+		}
+		tree->set("parameters/desired_velocity", Vector3(0, 0, 1.5));
+		for (int i = 0; i < 10; i++) {
+			step(tree);
+			CHECK(tree->get_root_motion_position() == Vector3());
+		}
+		CHECK(playback->is_empty());
+		CHECK(tree->is_state_invalid());
+		CHECK(has_error(tree, "Bake"));
+	}
+
+	SUBCASE("Baked for another tree") {
+		TestCharacter first = make_character();
+		TestCharacter second = make_character();
+		Ref<Animation> second_walk = second.tree->get_animation("walk_fwd");
+		second_walk->set_length(0.9); // The second tree's clips differ.
+		Ref<MotionMatchingDatabase> db = make_character_database(true);
+		REQUIRE(db->bake(first.tree) == OK);
+		Ref<AnimationNodeMotionMatchingPlayback> playback = start_tree(first.tree, make_node(db));
+		if (playback.is_null()) {
+			return;
+		}
+		first.tree->set("parameters/desired_velocity", Vector3(0, 0, 1.5));
+		settle(first.tree, 0.5);
+		CHECK_FALSE(playback->is_empty());
+
+		db->set_sample_rate(24.0f);
+		REQUIRE(db->bake(second.tree) == OK);
+		CHECK_FALSE(db->matches(first.tree));
+		for (int i = 0; i < 10; i++) {
+			step(first.tree);
+			CHECK(first.tree->get_root_motion_position() == Vector3());
+		}
+		CHECK(playback->is_empty());
+		CHECK(first.tree->is_state_invalid());
+		CHECK(has_error(first.tree, "Bake"));
+	}
+
+	SUBCASE("Re-bake while walking") {
+		TestCharacter character = make_character();
+		AnimationTree *tree = character.tree;
+		Ref<MotionMatchingDatabase> db = make_character_database(true);
+		REQUIRE(db->bake(tree) == OK);
+		Ref<AnimationNodeMotionMatching> node = make_node(db);
+		Ref<AnimationNodeMotionMatchingPlayback> playback = start_tree(tree, node);
+		if (playback.is_null()) {
+			return;
+		}
+		tree->set("parameters/desired_velocity", Vector3(0, 0, 1.5));
+		settle(tree, 1.5);
+		REQUIRE(db->bake(tree) == OK);
+		step(tree);
+		CHECK(playback->get_entry_count() == 1);
+		CHECK(playback->get_entry_weight(0, node->get_blend_time()) == doctest::Approx(1.0f));
+		settle(tree, 0.5);
+		check_stack(playback, db, node->get_blend_time());
+		CHECK(tree->has_animation(playback->get_current_animation()));
+		CHECK(tree->get_root_motion_position().z > 0.0f);
+	}
+
+	SUBCASE("A clip removed from the tree") {
+		TestCharacter character = make_character();
+		AnimationTree *tree = character.tree;
+		Ref<MotionMatchingDatabase> db = make_character_database(true);
+		REQUIRE(db->bake(tree) == OK);
+		Ref<AnimationNodeMotionMatchingPlayback> playback = start_tree(tree, make_node(db));
+		if (playback.is_null()) {
+			return;
+		}
+		tree->set("parameters/desired_velocity", Vector3(0, 0, 1.5));
+		settle(tree, 1.5);
+		CHECK(playback->get_current_animation() == StringName("walk_fwd"));
+		character.library->remove_animation("walk_fwd");
+		step(tree);
+		CHECK(tree->get_root_motion_position() == Vector3());
+		step(tree);
+		CHECK(tree->get_root_motion_position() == Vector3());
+		CHECK(has_error(tree, "walk_fwd"));
+	}
+
+	SUBCASE("Deactivate and reactivate") {
+		TestCharacter character = make_character();
+		AnimationTree *tree = character.tree;
+		Ref<MotionMatchingDatabase> db = make_character_database(true);
+		REQUIRE(db->bake(tree) == OK);
+		Ref<AnimationNodeMotionMatchingPlayback> playback = start_tree(tree, make_node(db));
+		if (playback.is_null()) {
+			return;
+		}
+		tree->set("parameters/desired_velocity", Vector3(0, 0, 1.5));
+		settle(tree, 1.5);
+		// Turn, so that the stack holds a transition when the tree stops.
+		tree->set("parameters/desired_velocity", Vector3(1.5, 0, 0));
+		for (int i = 0; i < 60 && playback->get_entry_count() < 2; i++) {
+			step(tree);
+		}
+		CHECK(playback->get_entry_count() >= 2);
+		tree->set_active(false);
+		tree->set_active(true);
+		step(tree);
+		CHECK(playback->get_entry_count() == 1);
+	}
+
+	SUBCASE("Long, zero and negative steps and bad input") {
+		TestCharacter character = make_character();
+		AnimationTree *tree = character.tree;
+		Ref<MotionMatchingDatabase> db = make_character_database(true);
+		REQUIRE(db->bake(tree) == OK);
+		Ref<AnimationNodeMotionMatching> node = make_node(db);
+		Ref<AnimationNodeMotionMatchingPlayback> playback = start_tree(tree, node);
+		if (playback.is_null()) {
+			return;
+		}
+		tree->set("parameters/desired_velocity", Vector3(0, 0, 1.5));
+		settle(tree, 1.5);
+
+		tree->advance(1.0);
+		check_stack(playback, db, node->get_blend_time());
+		tree->advance(0.0);
+		check_stack(playback, db, node->get_blend_time());
+
+		// A negative delta counts as zero.
+		settle(tree, 0.5);
+		const int count = playback->get_entry_count();
+		LocalVector<double> times;
+		for (int i = 0; i < count; i++) {
+			times.push_back(playback->get_entry(i).time);
+		}
+		tree->advance(-0.1);
+		CHECK(playback->get_entry_count() == count);
+		for (int i = 0; i < MIN(count, playback->get_entry_count()); i++) {
+			CHECK(playback->get_entry(i).time == times[i]);
+		}
+
+		// Non-finite input counts as zero.
+		tree->set("parameters/desired_velocity", Vector3(NAN, 0, INFINITY));
+		tree->set("parameters/desired_facing", Vector3(INFINITY, 0, NAN));
+		settle(tree, 0.5);
+		CHECK(Math::is_finite(playback->get_last_cost()));
+		CHECK(tree->has_animation(playback->get_current_animation()));
+		for (const Vector3 &position : playback->get_desired_trajectory()) {
+			CHECK(position.is_finite());
+		}
+		check_stack(playback, db, node->get_blend_time());
+	}
+
+	SUBCASE("No clip continues the pose") {
+		TestCharacter character = make_character();
+		AnimationTree *tree = character.tree;
+		Ref<MotionMatchingDatabase> db = make_character_database();
+		TypedArray<StringName> walks;
+		walks.push_back(StringName("walk_fwd"));
+		walks.push_back(StringName("walk_right"));
+		db->set_animations(walks);
+		REQUIRE(db->bake(tree) == OK);
+		Ref<AnimationNodeMotionMatchingPlayback> playback = start_tree(tree, make_node(db));
+		if (playback.is_null()) {
+			return;
+		}
+		settle(tree, 1.0);
+		CHECK(tree->has_animation(playback->get_current_animation()));
+		CHECK(Math::is_finite(playback->get_last_cost()));
+	}
 }
 
 } // namespace TestMotionMatching

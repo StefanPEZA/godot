@@ -84,6 +84,7 @@ public:
 	double time_since_search = 0.0;
 	bool search_requested = false;
 	uint32_t seen_bake_version = 0;
+	ObjectID seen_database; // Bake versions of different databases may be equal.
 	bool database_matches = false;
 	float last_cost = 0.0f;
 	PackedVector3Array desired_trajectory;

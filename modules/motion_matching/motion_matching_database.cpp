@@ -301,8 +301,12 @@ PackedFloat32Array MotionMatchingDatabase::get_frame_features(int p_frame) const
 	return features;
 }
 
-void MotionMatchingDatabase::normalize_query(float *r_query) const {
-	for (int c = 0; c < baked_columns; c++) {
+int MotionMatchingDatabase::get_baked_column_count() const {
+	return baked_columns;
+}
+
+void MotionMatchingDatabase::normalize_query(float *r_query, int p_first_column) const {
+	for (int c = MAX(p_first_column, 0); c < baked_columns; c++) {
 		r_query[c] = (r_query[c] - baked.offset[c]) * baked.scale[c];
 	}
 }

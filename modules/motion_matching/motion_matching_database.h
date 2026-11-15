@@ -141,7 +141,11 @@ public:
 	Vector2 get_frame_root_velocity(int p_frame) const;
 	const float *get_frame_row(int p_frame) const; // Normalised. nullptr when out of range.
 	PackedFloat32Array get_frame_features(int p_frame) const; // De-normalised (bound to script).
-	void normalize_query(float *r_query) const; // In place, one float per baked column.
+	// Columns of a baked row: the size of a query. 0 when not baked. It is the get_feature_count()
+	// of the bake, which differs from the current one when the settings were edited since.
+	int get_baked_column_count() const;
+	// In place, one float per baked column; columns before p_first_column are left as they are.
+	void normalize_query(float *r_query, int p_first_column = 0) const;
 	// p_query is normalised, one float per baked column. Returns the lowest frame among the
 	// searchable ones with the least squared distance over the columns from p_first_column on,
 	// or -1 when not baked (r_cost is then untouched).
