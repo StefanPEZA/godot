@@ -39,15 +39,6 @@
 
 namespace {
 
-VFXOperator::Port make_port(const StringName &p_name, VFXOperator::PortType p_type, real_t p_default = 0.0, bool p_required = false) {
-	VFXOperator::Port port;
-	port.name = p_name;
-	port.type = p_type;
-	port.required = p_required;
-	port.default_value = Vector4(p_default, p_default, p_default, p_default);
-	return port;
-}
-
 // The sampler to read: the uniform of the parameter if the operator names one, else the texture
 // the operator owns. Returns "" after reporting why there is none.
 String get_sampler(VFXCodeBuilder &p_builder, const StringName &p_parameter_name, VFXSystem::ParameterType p_type, bool p_has_own, const Ref<Texture2D> &p_own_texture, const char *p_missing_message) {
@@ -109,6 +100,10 @@ String VFXOperatorSampleCurve::get_operator_name() const {
 	return "Sample Curve";
 }
 
+String VFXOperatorSampleCurve::get_operator_category() const {
+	return "Sampling";
+}
+
 void VFXOperatorSampleCurve::get_input_ports(LocalVector<Port> &r_ports) const {
 	r_ports.push_back(make_port("t", PORT_FLOAT));
 }
@@ -118,7 +113,7 @@ void VFXOperatorSampleCurve::get_output_ports(LocalVector<Port> &r_ports) const 
 }
 
 void VFXOperatorSampleCurve::generate(VFXCodeBuilder &p_builder, const LocalVector<String> &p_inputs, LocalVector<String> &r_outputs) const {
-	const String sampler = get_sampler(p_builder, parameter_name, VFXSystem::PARAM_CURVE, curve.is_valid(), curve_texture, "No curve.");
+	const String sampler = get_sampler(p_builder, parameter_name, PARAMETER_TYPE, curve.is_valid(), curve_texture, "No curve.");
 	if (sampler.is_empty()) {
 		r_outputs.push_back("0.0");
 		return;
@@ -127,10 +122,9 @@ void VFXOperatorSampleCurve::generate(VFXCodeBuilder &p_builder, const LocalVect
 }
 
 bool VFXOperatorSampleCurve::rename_parameter(const StringName &p_from, const StringName &p_to) {
-	if (parameter_name != p_from) {
+	if (!_rename_parameter_name(parameter_name, p_from, p_to)) {
 		return false;
 	}
-	parameter_name = p_to;
 	emit_changed();
 	return true;
 }
@@ -190,6 +184,10 @@ String VFXOperatorSampleGradient::get_operator_name() const {
 	return "Sample Gradient";
 }
 
+String VFXOperatorSampleGradient::get_operator_category() const {
+	return "Sampling";
+}
+
 void VFXOperatorSampleGradient::get_input_ports(LocalVector<Port> &r_ports) const {
 	r_ports.push_back(make_port("t", PORT_FLOAT));
 }
@@ -199,7 +197,7 @@ void VFXOperatorSampleGradient::get_output_ports(LocalVector<Port> &r_ports) con
 }
 
 void VFXOperatorSampleGradient::generate(VFXCodeBuilder &p_builder, const LocalVector<String> &p_inputs, LocalVector<String> &r_outputs) const {
-	const String sampler = get_sampler(p_builder, parameter_name, VFXSystem::PARAM_GRADIENT, gradient.is_valid(), gradient_texture, "No gradient.");
+	const String sampler = get_sampler(p_builder, parameter_name, PARAMETER_TYPE, gradient.is_valid(), gradient_texture, "No gradient.");
 	if (sampler.is_empty()) {
 		r_outputs.push_back("vec4(0.0)");
 		return;
@@ -208,10 +206,9 @@ void VFXOperatorSampleGradient::generate(VFXCodeBuilder &p_builder, const LocalV
 }
 
 bool VFXOperatorSampleGradient::rename_parameter(const StringName &p_from, const StringName &p_to) {
-	if (parameter_name != p_from) {
+	if (!_rename_parameter_name(parameter_name, p_from, p_to)) {
 		return false;
 	}
-	parameter_name = p_to;
 	emit_changed();
 	return true;
 }
@@ -237,6 +234,8 @@ void VFXOperatorNoise::set_vector(bool p_vector) {
 		return;
 	}
 	vector = p_vector;
+	// The output port changes its type.
+	notify_property_list_changed();
 	emit_changed();
 }
 
@@ -246,6 +245,10 @@ bool VFXOperatorNoise::is_vector() const {
 
 String VFXOperatorNoise::get_operator_name() const {
 	return "Noise";
+}
+
+String VFXOperatorNoise::get_operator_category() const {
+	return "Sampling";
 }
 
 void VFXOperatorNoise::get_input_ports(LocalVector<Port> &r_ports) const {

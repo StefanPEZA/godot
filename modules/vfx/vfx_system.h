@@ -241,6 +241,10 @@ public:
 	// the type each had at that compile and the latest value it had while its operator was in the
 	// emitter (an edit updates it without a compile). Not bound.
 	LocalVector<VFXUsedConstant> get_emitter_constant_snapshot(int p_index);
+	// The same as of the last compile, without compiling an emitter that is out of date: nothing is
+	// compiled or announced, so it is safe to call whatever the caller is in the middle of. Empty
+	// for an emitter that was never compiled. Not bound.
+	LocalVector<VFXUsedConstant> peek_emitter_constant_snapshot(int p_index) const;
 	// Compiles every out-of-date or never-compiled emitter now instead of at the deferred call.
 	void recompile_now();
 };

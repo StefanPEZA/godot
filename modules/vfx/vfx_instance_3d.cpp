@@ -498,7 +498,20 @@ void VFXInstance3D::_configure_emitter_node(int p_index, EmitterNode &p_entry) {
 		_write_parameter(p_entry, parameter, false);
 	}
 	// So may the operators: one that is restored (an undo of its removal) is read again, though the
-	// code, and so the shader, is the same.
+	// code, and so the shader, is the same. The node's copy takes the latest values of the system's
+	// first, so a value it falls back to once the operator is gone again is never older than what a
+	// new instance gets. Only the values: the list is the shader's, and follows it. The system is
+	// not asked to compile (that can announce to listeners, and this runs while the nodes are
+	// being built or changed), and a compile still pending is refreshed after it.
+	const LocalVector<VFXUsedConstant> latest = system->peek_emitter_constant_snapshot(p_index);
+	for (VFXUsedConstant &constant : p_entry.constants) {
+		for (const VFXUsedConstant &newer : latest) {
+			if (newer.operator_id == constant.operator_id && newer.port == constant.port) {
+				constant.value = newer.value;
+				break;
+			}
+		}
+	}
 	for (const VFXUsedConstant &constant : p_entry.constants) {
 		_write_constant(p_entry, constant);
 	}

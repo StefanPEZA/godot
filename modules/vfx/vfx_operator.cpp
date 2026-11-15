@@ -45,8 +45,36 @@ uint32_t VFXOperator::get_supported_stages() const {
 	return VFXBlock::STAGE_INIT | VFXBlock::STAGE_UPDATE;
 }
 
+String VFXOperator::get_operator_category() const {
+	return "Other";
+}
+
 bool VFXOperator::rename_parameter(const StringName &p_from, const StringName &p_to) {
 	return false;
+}
+
+bool VFXOperator::_rename_parameter_name(StringName &r_name, const StringName &p_from, const StringName &p_to) {
+	if (r_name != p_from) {
+		return false;
+	}
+	r_name = p_to;
+	return true;
+}
+
+bool VFXOperator::can_convert(PortType p_from, PortType p_to) {
+	if (p_from == p_to || p_from == PORT_FLOAT) {
+		return true;
+	}
+	return (p_from == PORT_VECTOR4 && p_to == PORT_COLOR) || (p_from == PORT_COLOR && p_to == PORT_VECTOR4);
+}
+
+VFXOperator::Port VFXOperator::make_port(const StringName &p_name, PortType p_type, real_t p_default, bool p_required) {
+	Port port;
+	port.name = p_name;
+	port.type = p_type;
+	port.required = p_required;
+	port.default_value = Vector4(p_default, p_default, p_default, p_default);
+	return port;
 }
 
 bool VFXOperator::find_input_port(const StringName &p_name, Port &r_port) const {
@@ -283,6 +311,26 @@ bool VFXOperator::_get(const StringName &p_name, Variant &r_ret) const {
 	return true;
 }
 
+bool VFXOperator::_find_revertible_port(const StringName &p_name, Port &r_port) const {
+	StringName port_name;
+	// What _get_property_list() shows: a port that is not required and not linked.
+	return _parse_input_property(p_name, port_name) && find_input_port(port_name, r_port) && !r_port.required && !links.has(port_name);
+}
+
+bool VFXOperator::_property_can_revert(const StringName &p_name) const {
+	Port port;
+	return _find_revertible_port(p_name, port);
+}
+
+bool VFXOperator::_property_get_revert(const StringName &p_name, Variant &r_property) const {
+	Port port;
+	if (!_find_revertible_port(p_name, port)) {
+		return false;
+	}
+	r_property = constant_to_variant(port.default_value, port.type);
+	return true;
+}
+
 void VFXOperator::_get_property_list(List<PropertyInfo> *p_list) const {
 	LocalVector<Port> ports;
 	get_input_ports(ports);
@@ -314,6 +362,7 @@ void VFXOperator::_get_property_list(List<PropertyInfo> *p_list) const {
 
 void VFXOperator::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_operator_name"), &VFXOperator::get_operator_name);
+	ClassDB::bind_method(D_METHOD("get_operator_category"), &VFXOperator::get_operator_category);
 	ClassDB::bind_method(D_METHOD("get_supported_stages"), &VFXOperator::get_supported_stages);
 	ClassDB::bind_method(D_METHOD("rename_parameter", "from", "to"), &VFXOperator::rename_parameter);
 	ClassDB::bind_static_method("VFXOperator", D_METHOD("get_port_type_name", "type"), &VFXOperator::get_port_type_name);

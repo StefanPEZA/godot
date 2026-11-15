@@ -30,7 +30,10 @@
 
 #include "vfx_binding_inspector.h"
 
+#include "../vfx_operators_input.h"
+#include "../vfx_operators_sampling.h"
 #include "vfx_editor_plugin.h"
+#include "vfx_graph.h"
 #include "vfx_graph_operators.h"
 #include "vfx_parameter_panel.h"
 
@@ -38,6 +41,7 @@
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
 #include "editor/editor_string_names.h"
+#include "editor/editor_undo_redo_manager.h"
 #include "editor/settings/editor_settings.h"
 #include "scene/gui/box_container.h"
 #include "scene/gui/line_edit.h"
@@ -48,6 +52,11 @@ namespace {
 
 constexpr int BIND_ID_UNBIND = 1 << 20;
 constexpr int BIND_ID_UNLINK = BIND_ID_UNBIND + 1;
+
+// The operator parameter menu: "None" and the hint shown when nothing else can be picked (the
+// parameters' ids are their indices).
+constexpr int PICK_ID_NONE = 1 << 20;
+constexpr int PICK_ID_HINT = PICK_ID_NONE + 1;
 
 } // namespace
 
@@ -86,7 +95,8 @@ void VFXBindingProperty::setup(Object *p_block, EditorProperty *p_editor, Varian
 	property_type = p_type;
 	hint_string = p_hint_string;
 	vfx_editor = p_vfx_editor;
-	if (p_full_width) {
+	full_width = p_full_width;
+	if (full_width) {
 		set_bottom_editor(hbox);
 	}
 
@@ -226,6 +236,12 @@ void VFXBindingProperty::_update_binding() {
 		_apply_bound_state();
 	}
 
+	// A link takes the whole width under the name (it would be cut beside it); a vector is
+	// there already.
+	set_bottom_editor(full_width || linked ? hbox : nullptr);
+	update_minimum_size();
+	queue_sort();
+
 	editor->set_visible(!editor_replaced);
 	bound_edit->set_visible(editor_replaced);
 	bound_edit->set_text(text);
@@ -236,7 +252,8 @@ void VFXBindingProperty::_update_binding() {
 	}
 	String tooltip;
 	if (linked) {
-		tooltip = vformat(TTR("Linked to the output \"%s\" of an operator: its value comes from the operator graph."), link_output);
+		// The text first: it is shown in full here, whatever the width.
+		tooltip = text + "\n" + vformat(TTR("Linked to the output \"%s\" of an operator: its value comes from the operator graph."), link_output);
 	} else if (bound) {
 		tooltip = vformat(TTR("Bound to the system parameter \"%s\": its value comes from the parameter (the instance's override, or its default)."), binding);
 	}
@@ -416,6 +433,212 @@ VFXBindingProperty::VFXBindingProperty() {
 	hbox->add_child(bind_button);
 }
 
+// VFXOperatorParameterProperty
+
+bool VFXOperatorParameterProperty::has_parameter(const Object *p_object) {
+	return Object::cast_to<VFXOperatorParameter>(p_object) || Object::cast_to<VFXOperatorSampleCurve>(p_object) || Object::cast_to<VFXOperatorSampleGradient>(p_object);
+}
+
+bool VFXOperatorParameterProperty::can_read(const Object *p_operator, VFXSystem::ParameterType p_type) {
+	// The operators' own rules, which their generate() applies.
+	if (Object::cast_to<VFXOperatorParameter>(p_operator)) {
+		return VFXOperatorParameter::can_read_type(p_type);
+	}
+	if (Object::cast_to<VFXOperatorSampleCurve>(p_operator)) {
+		return p_type == VFXOperatorSampleCurve::PARAMETER_TYPE;
+	}
+	if (Object::cast_to<VFXOperatorSampleGradient>(p_operator)) {
+		return p_type == VFXOperatorSampleGradient::PARAMETER_TYPE;
+	}
+	return false;
+}
+
+void VFXOperatorParameterProperty::get_readable_parameters(const Object *p_operator, const VFXSystem *p_system, LocalVector<int> &r_indices) {
+	r_indices.clear();
+	if (!p_system) {
+		return;
+	}
+	for (int i = 0; i < p_system->get_parameter_count(); i++) {
+		if (can_read(p_operator, p_system->get_parameter_type(i))) {
+			r_indices.push_back(i);
+		}
+	}
+}
+
+void VFXOperatorParameterProperty::setup(Object *p_operator, ObjectID p_vfx_editor) {
+	op = p_operator->get_instance_id();
+	vfx_editor = p_vfx_editor;
+}
+
+Ref<VFXSystem> VFXOperatorParameterProperty::_get_system() const {
+	const VFXEditor *dock = ObjectDB::get_instance<VFXEditor>(vfx_editor);
+	const Object *operator_object = ObjectDB::get_instance(op);
+	if (!dock || !operator_object || !dock->is_part_of_system(operator_object)) {
+		return Ref<VFXSystem>();
+	}
+	return dock->get_system();
+}
+
+void VFXOperatorParameterProperty::update_property() {
+	_update_text();
+}
+
+void VFXOperatorParameterProperty::_update_text() {
+	const Object *operator_object = ObjectDB::get_instance(op);
+	if (!operator_object) {
+		return;
+	}
+	// As set, even if the system has no such parameter (the compiler reports that).
+	const StringName name = operator_object->get(SNAME("parameter_name"));
+	menu_button->set_text(name == StringName() ? TTR("None") : String(name));
+	menu_button->set_tooltip_text(name == StringName() ? TTR("Pick the system parameter to read.") : vformat(TTR("Reads the system parameter \"%s\". Pick another, or None."), name));
+}
+
+void VFXOperatorParameterProperty::_menu_about_to_popup() {
+	PopupMenu *popup = menu_button->get_popup();
+	popup->clear();
+	const Object *operator_object = ObjectDB::get_instance(op);
+	const StringName current = operator_object ? StringName(operator_object->get(SNAME("parameter_name"))) : StringName();
+	popup->add_radio_check_item(TTR("None"), PICK_ID_NONE);
+	popup->set_item_checked(-1, current == StringName());
+	const Ref<VFXSystem> system = _get_system();
+	LocalVector<int> readable;
+	get_readable_parameters(operator_object, system.ptr(), readable);
+	for (const int index : readable) {
+		const StringName name = system->get_parameter_name(index);
+		popup->add_radio_check_item(vformat("%s (%s)", name, VFXParameterPanel::get_type_name(system->get_parameter_type(index))), index);
+		popup->set_item_metadata(-1, name);
+		popup->set_item_checked(-1, name == current);
+	}
+	if (readable.is_empty()) {
+		popup->add_item(system.is_valid() ? TTR("No parameter of a type it reads (add one in the VFX dock)") : TTR("Open the effect in the VFX dock to pick a parameter"), PICK_ID_HINT);
+		popup->set_item_disabled(-1, true);
+	}
+}
+
+void VFXOperatorParameterProperty::_menu_id_pressed(int p_id) {
+	Object *operator_object = ObjectDB::get_instance(op);
+	if (!operator_object || p_id == PICK_ID_HINT) {
+		return;
+	}
+	StringName name;
+	if (p_id != PICK_ID_NONE) {
+		const PopupMenu *popup = menu_button->get_popup();
+		const int item = popup->get_item_index(p_id);
+		ERR_FAIL_COND(item == -1);
+		// Looked up by name when picked (the menu was filled when it opened).
+		name = popup->get_item_metadata(item);
+	}
+	const Ref<VFXSystem> system = _get_system();
+	Dictionary do_values;
+	Dictionary undo_values;
+	if (!get_pick_changes(operator_object, system.ptr(), name, do_values, undo_values)) {
+		return;
+	}
+	// An operator of the edited system shares its history; any other has its own.
+	Object *context = system.is_valid() ? (Object *)system.ptr() : operator_object;
+	EditorUndoRedoManager *undo_redo = vfx_begin_action(TTR("Set VFX Operator Parameter"), context);
+	for (const KeyValue<Variant, Variant> &entry : do_values) {
+		undo_redo->add_do_property(operator_object, entry.key, entry.value);
+		undo_redo->add_undo_property(operator_object, entry.key, undo_values[entry.key]);
+	}
+	undo_redo->commit_action();
+}
+
+bool VFXOperatorParameterProperty::get_pick_changes(const Object *p_operator, const VFXSystem *p_system, const StringName &p_parameter, Dictionary &r_do, Dictionary &r_undo) {
+	r_do.clear();
+	r_undo.clear();
+	ERR_FAIL_COND_V(!has_parameter(p_operator), false);
+	VFXSystem::ParameterType type = VFXSystem::PARAM_FLOAT;
+	if (p_parameter != StringName()) {
+		const int index = p_system ? p_system->find_parameter(p_parameter) : -1;
+		ERR_FAIL_COND_V_MSG(index == -1, false, vformat("No parameter %s in the system.", p_parameter));
+		type = p_system->get_parameter_type(index);
+		ERR_FAIL_COND_V_MSG(!can_read(p_operator, type), false, vformat("The operator cannot read the parameter %s.", p_parameter));
+	}
+	// The Parameter operator's type follows the parameter's, so its output port does too.
+	const VFXOperatorParameter *parameter_operator = Object::cast_to<VFXOperatorParameter>(p_operator);
+	if (parameter_operator && p_parameter != StringName() && parameter_operator->get_parameter_type() != type) {
+		r_do["parameter_type"] = int(type);
+		r_undo["parameter_type"] = int(parameter_operator->get_parameter_type());
+	}
+	const StringName current = p_operator->get(SNAME("parameter_name"));
+	if (current != p_parameter) {
+		r_do["parameter_name"] = p_parameter;
+		r_undo["parameter_name"] = current;
+	}
+	return !r_do.is_empty();
+}
+
+void VFXOperatorParameterProperty::_set_read_only(bool p_read_only) {
+	menu_button->set_disabled(p_read_only);
+}
+
+PackedStringArray VFXOperatorParameterProperty::get_menu_items() {
+	_menu_about_to_popup();
+	const PopupMenu *popup = menu_button->get_popup();
+	PackedStringArray items;
+	for (int i = 0; i < popup->get_item_count(); i++) {
+		items.push_back(popup->get_item_text(i));
+	}
+	return items;
+}
+
+void VFXOperatorParameterProperty::pick(int p_index) {
+	_menu_about_to_popup();
+	const PopupMenu *popup = menu_button->get_popup();
+	ERR_FAIL_INDEX(p_index, popup->get_item_count());
+	ERR_FAIL_COND_MSG(popup->is_item_disabled(p_index), "That item cannot be picked.");
+	_menu_id_pressed(popup->get_item_id(p_index));
+}
+
+void VFXOperatorParameterProperty::_notification(int p_what) {
+	switch (p_what) {
+		case NOTIFICATION_ENTER_TREE: {
+			// Shown at once after a pick, its undo or a script's edit (the Inspector polls later).
+			Ref<VFXOperator> vfx_operator = ObjectDB::get_instance<VFXOperator>(op);
+			const Callable on_changed = callable_mp(this, &VFXOperatorParameterProperty::_update_text);
+			if (vfx_operator.is_valid() && !vfx_operator->is_connected(CoreStringName(changed), on_changed)) {
+				vfx_operator->connect_changed(on_changed);
+			}
+			_update_text();
+		} break;
+		case NOTIFICATION_EXIT_TREE: {
+			Ref<VFXOperator> vfx_operator = ObjectDB::get_instance<VFXOperator>(op);
+			const Callable on_changed = callable_mp(this, &VFXOperatorParameterProperty::_update_text);
+			if (vfx_operator.is_valid() && vfx_operator->is_connected(CoreStringName(changed), on_changed)) {
+				vfx_operator->disconnect_changed(on_changed);
+			}
+		} break;
+		case NOTIFICATION_THEME_CHANGED: {
+			menu_button->set_button_icon(get_editor_theme_icon(SNAME("GuiDropdown")));
+		} break;
+	}
+}
+
+void VFXOperatorParameterProperty::_bind_methods() {
+	ClassDB::bind_method(D_METHOD("get_menu_items"), &VFXOperatorParameterProperty::get_menu_items);
+	ClassDB::bind_method(D_METHOD("pick", "index"), &VFXOperatorParameterProperty::pick);
+}
+
+VFXOperatorParameterProperty::VFXOperatorParameterProperty() {
+	menu_button = memnew(MenuButton);
+	menu_button->set_flat(true);
+	menu_button->set_theme_type_variation(SNAME("EditorInspectorButton"));
+	menu_button->set_clip_text(true);
+	menu_button->set_text_alignment(HORIZONTAL_ALIGNMENT_LEFT);
+	menu_button->set_icon_alignment(HORIZONTAL_ALIGNMENT_RIGHT);
+	// Parameter names are not translated.
+	menu_button->set_auto_translate_mode(AUTO_TRANSLATE_MODE_DISABLED);
+	menu_button->get_popup()->set_auto_translate_mode(AUTO_TRANSLATE_MODE_DISABLED);
+	menu_button->set_h_size_flags(SIZE_EXPAND_FILL);
+	menu_button->set_accessibility_name(TTRC("System Parameter"));
+	menu_button->connect(SNAME("about_to_popup"), callable_mp(this, &VFXOperatorParameterProperty::_menu_about_to_popup));
+	menu_button->get_popup()->connect(SceneStringName(id_pressed), callable_mp(this, &VFXOperatorParameterProperty::_menu_id_pressed));
+	add_child(menu_button);
+	add_focusable(menu_button);
+}
+
 // VFXBlockInspectorPlugin
 
 void VFXBlockInspectorPlugin::set_vfx_editor(Object *p_vfx_editor) {
@@ -424,10 +647,19 @@ void VFXBlockInspectorPlugin::set_vfx_editor(Object *p_vfx_editor) {
 
 bool VFXBlockInspectorPlugin::can_handle(Object *p_object) {
 	// Not while the usual editor of one of its properties is made (that would come back here).
-	return Object::cast_to<VFXBlock>(p_object) != nullptr && p_object != creating_for;
+	return (Object::cast_to<VFXBlock>(p_object) != nullptr || VFXOperatorParameterProperty::has_parameter(p_object)) && p_object != creating_for;
 }
 
 bool VFXBlockInspectorPlugin::parse_property(Object *p_object, const Variant::Type p_type, const String &p_path, const PropertyHint p_hint, const String &p_hint_text, const BitField<PropertyUsageFlags> p_usage, const bool p_wide) {
+	if (VFXOperatorParameterProperty::has_parameter(p_object)) {
+		if (p_path != "parameter_name") {
+			return false;
+		}
+		VFXOperatorParameterProperty *property = memnew(VFXOperatorParameterProperty);
+		property->setup(p_object, vfx_editor);
+		add_property_editor(p_path, property);
+		return true;
+	}
 	VFXOperator::PortType port_type = VFXOperator::PORT_FLOAT;
 	const bool linkable = VFXGraphOperators::get_linked_port_type(PropertyInfo(p_type, p_path, p_hint, p_hint_text), port_type);
 	// A Vector4 cannot be bound, but it can be linked: while it is, it shows the link. (Linking

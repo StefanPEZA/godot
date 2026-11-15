@@ -73,15 +73,25 @@ private:
 	Dictionary links;
 
 	static bool _parse_input_property(const StringName &p_name, StringName &r_port);
+	// Whether `p_name` is the Inspector property of an input that shows a constant (so it has a
+	// default to revert to).
+	bool _find_revertible_port(const StringName &p_name, Port &r_port) const;
 
 protected:
 	static void _bind_methods();
+	// For rename_parameter(): sets `r_name` to `p_to` if it is `p_from`. Returns whether it did.
+	static bool _rename_parameter_name(StringName &r_name, const StringName &p_from, const StringName &p_to);
 	bool _set(const StringName &p_name, const Variant &p_value);
 	bool _get(const StringName &p_name, Variant &r_ret) const;
+	bool _property_can_revert(const StringName &p_name) const;
+	bool _property_get_revert(const StringName &p_name, Variant &r_property) const;
 	void _get_property_list(List<PropertyInfo> *p_list) const;
 
 public:
 	virtual String get_operator_name() const = 0;
+	// The submenu the editor lists the operator under: "Inputs", "Math", "Vector" or "Sampling"; a
+	// class that does not say is under "Other".
+	virtual String get_operator_category() const;
 	virtual void get_input_ports(LocalVector<Port> &r_ports) const = 0;
 	virtual void get_output_ports(LocalVector<Port> &r_ports) const = 0;
 	// A bitmask of VFXBlock::Stage values: both by default.
@@ -95,6 +105,12 @@ public:
 
 	bool find_input_port(const StringName &p_name, Port &r_port) const;
 	bool find_output_port(const StringName &p_name, Port &r_port) const;
+
+	// Whether a link from an output of `p_from` may feed an input of `p_to`, and so whether
+	// VFXCodeBuilder converts it: the same type, a Float to any type, a Vector4 to a Color and back.
+	static bool can_convert(PortType p_from, PortType p_to);
+	// A port whose default value has `p_default` in all four components.
+	static Port make_port(const StringName &p_name, PortType p_type, real_t p_default = 0.0, bool p_required = false);
 
 	static String get_port_type_name(PortType p_type);
 	static String get_glsl_type(PortType p_type);

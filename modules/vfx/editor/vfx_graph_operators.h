@@ -33,6 +33,7 @@
 #include "../vfx_emitter.h"
 
 #include "core/object/object.h"
+#include "core/templates/hash_set.h"
 #include "core/templates/local_vector.h"
 #include "core/variant/typed_array.h"
 
@@ -41,6 +42,7 @@ class GraphNode;
 class Label;
 class PopupMenu;
 class VFXGraph;
+class VFXOperatorMenu;
 
 // The operator part of the VFXGraph: the input ports under the block rows of the Initialize and
 // Update nodes, one GraphNode per operator, the connections of their links and the operator
@@ -81,23 +83,6 @@ public:
 	};
 
 private:
-	enum MenuGroup {
-		MENU_INPUTS,
-		MENU_MATH,
-		MENU_VECTOR,
-		MENU_SAMPLING,
-		MENU_MAX,
-	};
-
-	// An item of the "Add Operator" menu: a class, and for operators with an `operation`
-	// setting, one of its operations.
-	struct MenuItem {
-		StringName class_name;
-		int operation = -1;
-		String text;
-		MenuGroup group = MENU_MATH;
-	};
-
 	// An input that can be linked, as the data knows it (it outlives a rebuild): an operator's
 	// input port, or a block's property.
 	struct InputRef {
@@ -173,10 +158,8 @@ private:
 	// An operator just added: selected (and so inspected) once its node is built.
 	SelectedOperator select_after_rebuild;
 
-	PopupMenu *menu = nullptr;
-	PopupMenu *submenus[MENU_MAX] = {};
-	// Sorted by group, then text; an item's id is its index. Filled when the menu first opens.
-	LocalVector<MenuItem> menu_items;
+	// The "Add Operator" menu (its popup is a child of the graph), filled when it first opens.
+	VFXOperatorMenu *add_menu = nullptr;
 	MenuRequest menu_request;
 
 	// The input whose link was grabbed at its port: unlinked when the drag ends, unless it lands
@@ -220,9 +203,8 @@ private:
 	void _remove_operators(const LocalVector<Removal> &p_removals);
 
 	// The "Add Operator" menu.
-	void _fill_menu();
 	void _popup_menu(const Vector2 &p_local_position);
-	void _menu_id_pressed(int p_id);
+	void _operator_chosen(const StringName &p_class, int p_operation);
 
 public:
 	static Color get_port_color(VFXOperator::PortType p_type);
@@ -261,9 +243,6 @@ public:
 	// Rewrites the constant labels of the operator's node, in place.
 	void update_constant_labels(const Ref<VFXEmitter> &p_emitter, int p_operator);
 
-	// Whether the output can feed the input, as the compiler converts a link: the same type, a
-	// Float to anything, a Vector4 to a Color and back.
-	static bool can_convert(VFXOperator::PortType p_from, VFXOperator::PortType p_to);
 	// The port type a property of the block reads when it is linked; false if it cannot be.
 	static bool get_property_port_type(const VFXBlock *p_block, const StringName &p_property, VFXOperator::PortType &r_type);
 	// A new operator of the class (with the operation set, if not -1), or null if the class is not
@@ -301,8 +280,21 @@ public:
 	void popup_add_menu_from_output(const StringName &p_node, int p_port, const Vector2 &p_local_position);
 	void popup_add_menu_to_input(const StringName &p_node, int p_port, const Vector2 &p_local_position);
 	PopupMenu *get_add_menu();
-	// The operator nodes moved since the last call.
-	void take_moved_nodes(LocalVector<PositionChange> &r_changes);
+	// The operator nodes moved since the last call. `r_dragged` gets every operator whose node was
+	// dragged, even one dropped where it started (it has no change, and must not follow its column).
+	void take_moved_nodes(LocalVector<PositionChange> &r_changes, HashSet<ObjectID> &r_dragged);
+	// The output that feeds an input of the given type: the first of that exact type, else the
+	// first that converts to it, else nullptr.
+	static const VFXOperator::Port *find_feeding_output(const LocalVector<VFXOperator::Port> &p_outputs, VFXOperator::PortType p_input_type);
+	// A column moved by `p_delta` (unscaled units): the placed operators of its emitter move
+	// by the same delta, except the ones in `p_already_moved` (dragged by themselves in the same
+	// drag). Nothing is saved here.
+	static void get_column_follow_moves(const Ref<VFXEmitter> &p_emitter, const Vector2 &p_delta, const HashSet<ObjectID> &p_already_moved, LocalVector<PositionChange> &r_moves);
+	// While a column is dragged: the nodes of its placed operators move with it (those not
+	// dragged themselves), so the drop does not make them jump.
+	void follow_column(int p_column, const Vector2 &p_delta);
 	// The operator to select after a rebuild, if its node exists.
 	bool take_select_after_rebuild(int &r_column, int &r_operator);
+
+	~VFXGraphOperators();
 };

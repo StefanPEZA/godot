@@ -868,6 +868,7 @@ void VFXGraph::_commit_positions() {
 	struct Move {
 		Ref<VFXEmitter> emitter;
 		Vector2 position;
+		Vector2 delta; // From the saved place.
 	};
 	LocalVector<Move> moved;
 	// By emitter, not index: the columns can be a frame behind the system (an emitter added,
@@ -881,7 +882,7 @@ void VFXGraph::_commit_positions() {
 			const Ref<VFXEmitter> emitter = system->get_emitter(i);
 			if (emitter->get_instance_id() == column.emitter) {
 				if (column.origin != _get_saved_position(i)) {
-					moved.push_back({ emitter, column.origin });
+					moved.push_back({ emitter, column.origin, column.origin - _get_saved_position(i) });
 				}
 				break;
 			}
@@ -889,10 +890,12 @@ void VFXGraph::_commit_positions() {
 	}
 	// And the operator nodes dragged (alone, or selected with a node of a column): one action.
 	LocalVector<VFXGraphOperators::PositionChange> operator_moves;
-	graph_operators->take_moved_nodes(operator_moves);
+	HashSet<ObjectID> dragged_operators;
+	graph_operators->take_moved_nodes(operator_moves, dragged_operators);
 	if (moved.is_empty() && operator_moves.is_empty()) {
 		return;
 	}
+	// Named by what was moved, not by the operators that follow their column.
 	String action;
 	if (operator_moves.is_empty()) {
 		action = moved.size() == 1 ? TTR("Move VFX Emitter") : TTR("Move VFX Emitters");
@@ -900,6 +903,11 @@ void VFXGraph::_commit_positions() {
 		action = operator_moves.size() == 1 ? TTR("Move VFX Operator") : TTR("Move VFX Operators");
 	} else {
 		action = TTR("Move VFX Nodes");
+	}
+	// The placed operators of a moved column go with it, except the ones dragged by themselves
+	// (they move once, by their own drag, or stay where they were dropped).
+	for (const Move &move : moved) {
+		VFXGraphOperators::get_column_follow_moves(move.emitter, move.delta, dragged_operators, operator_moves);
 	}
 	EditorUndoRedoManager *undo_redo = vfx_begin_action(action, system.ptr());
 	for (const Move &move : moved) {
@@ -920,10 +928,12 @@ void VFXGraph::_commit_positions() {
 void VFXGraph::set_emitter_position(int p_index, const Vector2 &p_position) {
 	ERR_FAIL_COND(system.is_null());
 	ERR_FAIL_INDEX(p_index, int(columns.size()));
+	const Vector2 old_origin = columns[p_index].origin;
 	columns[p_index].origin = p_position;
 	columns[p_index].dragged = true;
 	const bool was_updating = updating;
 	updating = true;
+	graph_operators->follow_column(p_index, p_position - old_origin);
 	_layout_column(p_index);
 	graph_operators->layout();
 	updating = was_updating;
@@ -1010,10 +1020,13 @@ void VFXGraph::_node_moved(int p_column, int p_context) {
 	ERR_FAIL_INDEX(p_column, int(columns.size()));
 	// A dragged node takes the rest of its column along.
 	Column &column = columns[p_column];
+	const Vector2 old_origin = column.origin;
 	column.origin = (column.nodes[p_context]->get_position_offset() - column.offsets[p_context]) / EDSCALE;
 	column.dragged = true;
 	const bool was_updating = updating;
 	updating = true;
+	// The placed operators too (committed with the column when the drag ends).
+	graph_operators->follow_column(p_column, column.origin - old_origin);
 	for (int c = 0; c < CONTEXT_MAX; c++) {
 		if (c != p_context) {
 			column.nodes[c]->set_position_offset(column.origin * EDSCALE + column.offsets[c]);
@@ -1889,13 +1902,14 @@ VFXGraph::VFXGraph() {
 
 	graph_operators = memnew(VFXGraphOperators);
 	graph_operators->setup(this);
-	// The conversions the compiler makes on a link: a Float to any vector or colour, and a Vector4
-	// to a colour and back.
-	for (int type = VFXOperator::PORT_VECTOR2; type <= VFXOperator::PORT_COLOR; type++) {
-		add_valid_connection_type(PORT_TYPE_VALUE + VFXOperator::PORT_FLOAT, PORT_TYPE_VALUE + type);
+	// The conversions the compiler makes on a link. A type connects to itself without a rule.
+	for (int from = VFXOperator::PORT_FLOAT; from <= VFXOperator::PORT_COLOR; from++) {
+		for (int to = VFXOperator::PORT_FLOAT; to <= VFXOperator::PORT_COLOR; to++) {
+			if (from != to && VFXOperator::can_convert(VFXOperator::PortType(from), VFXOperator::PortType(to))) {
+				add_valid_connection_type(PORT_TYPE_VALUE + from, PORT_TYPE_VALUE + to);
+			}
+		}
 	}
-	add_valid_connection_type(PORT_TYPE_VALUE + VFXOperator::PORT_VECTOR4, PORT_TYPE_VALUE + VFXOperator::PORT_COLOR);
-	add_valid_connection_type(PORT_TYPE_VALUE + VFXOperator::PORT_COLOR, PORT_TYPE_VALUE + VFXOperator::PORT_VECTOR4);
 
 	connect(SNAME("connection_request"), callable_mp(this, &VFXGraph::_connection_request));
 	connect(SNAME("disconnection_request"), callable_mp(this, &VFXGraph::_disconnection_request));

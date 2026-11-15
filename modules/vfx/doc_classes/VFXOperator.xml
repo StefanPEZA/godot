@@ -42,6 +42,12 @@
 				Returns the constant of the input port [param port]: the stored value, else the default of the port, else a zero vector (also for a port the operator does not have).
 			</description>
 		</method>
+		<method name="get_operator_category" qualifiers="const">
+			<return type="String" />
+			<description>
+				Returns the submenu the editor lists the operator under: [code]"Inputs"[/code], [code]"Math"[/code], [code]"Vector"[/code] or [code]"Sampling"[/code]. An operator class that does not say is listed under [code]"Other"[/code].
+			</description>
+		</method>
 		<method name="get_operator_name" qualifiers="const">
 			<return type="String" />
 			<description>

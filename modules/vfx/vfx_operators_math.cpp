@@ -39,15 +39,6 @@ namespace {
 // The port types of a vector: the values are those of PortType.
 constexpr const char *VECTOR_SIZE_HINT = "Vector2:1,Vector3:2,Vector4:3";
 
-VFXOperator::Port make_port(const StringName &p_name, VFXOperator::PortType p_type, real_t p_default = 0.0, bool p_required = false) {
-	VFXOperator::Port port;
-	port.name = p_name;
-	port.type = p_type;
-	port.required = p_required;
-	port.default_value = Vector4(p_default, p_default, p_default, p_default);
-	return port;
-}
-
 String zero_literal(VFXOperator::PortType p_type) {
 	return p_type == VFXOperator::PORT_FLOAT ? String("0.0") : VFXOperator::get_glsl_type(p_type) + "(0.0)";
 }
@@ -117,6 +108,10 @@ VFXOperatorBinary::Operation VFXOperatorBinary::get_operation() const {
 
 String VFXOperatorBinary::get_operator_name() const {
 	return BINARY_OPERATIONS[operation].name;
+}
+
+String VFXOperatorBinary::get_operator_category() const {
+	return "Math";
 }
 
 void VFXOperatorBinary::get_input_ports(LocalVector<Port> &r_ports) const {
@@ -198,6 +193,10 @@ String VFXOperatorUnary::get_operator_name() const {
 	return UNARY_OPERATIONS[operation].name;
 }
 
+String VFXOperatorUnary::get_operator_category() const {
+	return "Math";
+}
+
 void VFXOperatorUnary::get_input_ports(LocalVector<Port> &r_ports) const {
 	r_ports.push_back(make_port("x", type, 0.0, true));
 }
@@ -239,6 +238,10 @@ String VFXOperatorMix::get_operator_name() const {
 	return "Mix";
 }
 
+String VFXOperatorMix::get_operator_category() const {
+	return "Math";
+}
+
 void VFXOperatorMix::get_input_ports(LocalVector<Port> &r_ports) const {
 	r_ports.push_back(make_port("a", type, 0.0));
 	r_ports.push_back(make_port("b", type, 1.0));
@@ -257,6 +260,10 @@ void VFXOperatorMix::generate(VFXCodeBuilder &p_builder, const LocalVector<Strin
 
 String VFXOperatorClamp::get_operator_name() const {
 	return "Clamp";
+}
+
+String VFXOperatorClamp::get_operator_category() const {
+	return "Math";
 }
 
 void VFXOperatorClamp::get_input_ports(LocalVector<Port> &r_ports) const {
@@ -279,6 +286,10 @@ String VFXOperatorSmoothstep::get_operator_name() const {
 	return "Smoothstep";
 }
 
+String VFXOperatorSmoothstep::get_operator_category() const {
+	return "Math";
+}
+
 void VFXOperatorSmoothstep::get_input_ports(LocalVector<Port> &r_ports) const {
 	r_ports.push_back(make_port("edge0", type, 0.0));
 	r_ports.push_back(make_port("edge1", type, 1.0));
@@ -297,6 +308,10 @@ void VFXOperatorSmoothstep::generate(VFXCodeBuilder &p_builder, const LocalVecto
 
 String VFXOperatorRemap::get_operator_name() const {
 	return "Remap";
+}
+
+String VFXOperatorRemap::get_operator_category() const {
+	return "Math";
 }
 
 void VFXOperatorRemap::get_input_ports(LocalVector<Port> &r_ports) const {
@@ -378,6 +393,10 @@ String VFXOperatorVector::get_operator_name() const {
 			return "Normalize";
 	}
 	return String();
+}
+
+String VFXOperatorVector::get_operator_category() const {
+	return "Vector";
 }
 
 void VFXOperatorVector::get_input_ports(LocalVector<Port> &r_ports) const {
@@ -462,6 +481,10 @@ String VFXOperatorCompose::get_operator_name() const {
 	return "Compose";
 }
 
+String VFXOperatorCompose::get_operator_category() const {
+	return "Vector";
+}
+
 void VFXOperatorCompose::get_input_ports(LocalVector<Port> &r_ports) const {
 	static const real_t DEFAULTS[] = { 0.0, 0.0, 0.0, 1.0 };
 	const int count = component_count(type);
@@ -497,6 +520,10 @@ VFXOperator::PortType VFXOperatorSplit::get_min_type() const {
 
 String VFXOperatorSplit::get_operator_name() const {
 	return "Split";
+}
+
+String VFXOperatorSplit::get_operator_category() const {
+	return "Vector";
 }
 
 void VFXOperatorSplit::get_input_ports(LocalVector<Port> &r_ports) const {

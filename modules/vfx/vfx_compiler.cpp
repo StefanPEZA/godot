@@ -513,17 +513,12 @@ String VFXCodeBuilder::parameter_uniform(const StringName &p_name) {
 }
 
 bool VFXCodeBuilder::_convert(const String &p_value, VFXOperator::PortType p_from, VFXOperator::PortType p_to, String &r_value) {
-	const bool from_vec4 = p_from == VFXOperator::PORT_VECTOR4 || p_from == VFXOperator::PORT_COLOR;
-	const bool to_vec4 = p_to == VFXOperator::PORT_VECTOR4 || p_to == VFXOperator::PORT_COLOR;
-	if (p_from == p_to || (from_vec4 && to_vec4)) {
-		r_value = p_value;
-		return true;
+	if (!VFXOperator::can_convert(p_from, p_to)) {
+		return false;
 	}
-	if (p_from == VFXOperator::PORT_FLOAT) {
-		r_value = VFXOperator::get_glsl_type(p_to) + "(" + p_value + ")";
-		return true;
-	}
-	return false;
+	// The same GLSL type, or a float to widen.
+	r_value = p_from == VFXOperator::PORT_FLOAT && p_to != VFXOperator::PORT_FLOAT ? VFXOperator::get_glsl_type(p_to) + "(" + p_value + ")" : p_value;
+	return true;
 }
 
 String VFXCodeBuilder::_constant_uniform(int p_operator, const VFXOperator::Port &p_port, const Vector4 &p_value) {

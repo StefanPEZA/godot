@@ -36,16 +36,21 @@
 #include "../vfx_operators_sampling.h"
 #include "test_vfx.h"
 
+#include "core/templates/hash_map.h"
 #include "core/templates/hashfuncs.h"
 
 #ifdef TOOLS_ENABLED
+#include "../editor/vfx_binding_inspector.h"
 #include "../editor/vfx_graph.h"
+#include "../editor/vfx_graph_operators.h"
+#include "../editor/vfx_operator_menu.h"
 #include "../editor/vfx_parameter_panel.h"
 
 #include "scene/gui/button.h"
 #include "scene/gui/graph_node.h"
 #include "scene/gui/label.h"
 #include "scene/gui/popup_menu.h"
+#include "scene/scene_string_names.h"
 #endif
 
 namespace TestVFXOperators {
@@ -315,6 +320,44 @@ TEST_CASE("[VFX] Operators: constants keep four components and emit only constan
 
 	SIGNAL_UNWATCH(op.ptr(), "constant_changed");
 	SIGNAL_UNWATCH(op.ptr(), "changed");
+}
+
+TEST_CASE("[VFX] Operators: inputs revert to the port default") {
+	Ref<VFXOperatorBinary> binary;
+	binary.instantiate();
+	CHECK(binary->property_can_revert("inputs/b"));
+	CHECK(binary->property_get_revert("inputs/b") == Variant(1.0));
+	// `a` defaults to 0.
+	CHECK(binary->property_can_revert("inputs/a"));
+	CHECK(binary->property_get_revert("inputs/a") == Variant(0.0));
+	binary->set_type(VFXOperator::PORT_VECTOR3);
+	CHECK(binary->property_get_revert("inputs/b") == Variant(Vector3(1, 1, 1)));
+
+	// A linked input shows no constant to revert.
+	binary->set_input_link("a", 3, "result");
+	CHECK_FALSE(binary->property_can_revert("inputs/a"));
+	CHECK(binary->property_can_revert("inputs/b"));
+	binary->clear_input_link("a");
+	CHECK(binary->property_can_revert("inputs/a"));
+
+	// A required input has no constant either, nor does a port or a property that is not one.
+	Ref<VFXOperatorUnary> unary;
+	unary.instantiate();
+	CHECK_FALSE(unary->property_can_revert("inputs/x"));
+	CHECK_FALSE(binary->property_can_revert("inputs/zz"));
+	CHECK_FALSE(binary->property_can_revert("operation"));
+	CHECK_FALSE(binary->property_can_revert("inputs/"));
+
+	Ref<VFXOperatorCompose> compose;
+	compose.instantiate();
+	compose->set_type(VFXOperator::PORT_VECTOR4);
+	CHECK(compose->property_can_revert("inputs/w"));
+	CHECK(compose->property_get_revert("inputs/w") == Variant(1.0));
+
+	// Reverting is a set of the default, so it is an edit of the constant only.
+	binary->set("inputs/b", Vector3(5, 6, 7));
+	binary->set("inputs/b", binary->property_get_revert("inputs/b"));
+	CHECK(binary->get("inputs/b") == Variant(Vector3(1, 1, 1)));
 }
 
 TEST_CASE("[VFX] Operators: links on operators and blocks") {
@@ -1390,6 +1433,45 @@ TEST_CASE("[SceneTree][VFX] Operators: a removed operator keeps its value") {
 	graph.op->set_input_constant("a", Vector4(9, 0, 0, 0));
 	CHECK(material->get_shader_parameter("o1_a") == Variant(9.0));
 	CHECK(later_material->get_shader_parameter("o1_a") == Variant(9.0));
+	memdelete(later);
+	memdelete(instance);
+}
+
+TEST_CASE("[SceneTree][VFX] Operators: an instance never falls back to a stale constant") {
+	MessageQueue::get_singleton()->flush();
+	ConstantGraph graph;
+	VFXInstance3D *instance = add_instance(graph.system);
+	MessageQueue::get_singleton()->flush();
+	const Ref<ShaderMaterial> material = process_material(instance, 0);
+	VFX_REQUIRE(material.is_valid());
+	graph.op->set_input_constant("a", Vector4(4, 0, 0, 0));
+	CHECK(material->get_shader_parameter("o1_a") == Variant(4.0));
+
+	// Removed: the compile fails and the material keeps 4. An edit of the removed operator reaches
+	// nobody.
+	graph.emitter->remove_operator(1);
+	MessageQueue::get_singleton()->flush();
+	graph.op->set_input_constant("a", Vector4(8, 0, 0, 0));
+	CHECK(material->get_shader_parameter("o1_a") == Variant(4.0));
+
+	// Put back, with the same code: nothing is announced, the system's snapshot holds 8 and the
+	// material reads the live 8.
+	graph.emitter->add_operator(graph.op, 1);
+	MessageQueue::get_singleton()->flush();
+	CHECK(graph.system->get_emitter_errors(0).is_empty());
+	CHECK(material->get_shader_parameter("o1_a") == Variant(8.0));
+
+	// Removed again: the instance keeps the latest value, not the older one it was given in between.
+	graph.emitter->remove_operator(1);
+	MessageQueue::get_singleton()->flush();
+	CHECK_FALSE(graph.system->get_emitter_errors(0).is_empty());
+	CHECK(material->get_shader_parameter("o1_a") == Variant(8.0));
+
+	// The same as a new instance.
+	VFXInstance3D *later = add_instance(graph.system);
+	const Ref<ShaderMaterial> later_material = process_material(later, 0);
+	VFX_REQUIRE(later_material.is_valid());
+	CHECK(later_material->get_shader_parameter("o1_a") == Variant(8.0));
 	memdelete(later);
 	memdelete(instance);
 }
@@ -2866,6 +2948,109 @@ TEST_CASE("[SceneTree][VFX] Operators: sampling operators follow a renamed param
 	CHECK(gradient->get_parameter_name() == StringName("tint"));
 }
 
+TEST_CASE("[SceneTree][VFX] Operators: a Texture parameter cannot feed a sampler") {
+	Ref<VFXOperatorSampleCurve> curve;
+	curve.instantiate();
+	curve->set_curve(make_curve());
+	curve->set_parameter_name("image");
+	{
+		MathGraph graph(curve, VFXBlock::STAGE_UPDATE);
+		graph.system->add_parameter("image", VFXSystem::PARAM_TEXTURE, Variant());
+		CHECK(has_error_containing(graph.compile().errors, "Sample Curve: Parameter image is a Texture, not a Curve."));
+	}
+
+	Ref<VFXOperatorSampleGradient> gradient;
+	gradient.instantiate();
+	gradient->set_gradient(make_gradient());
+	gradient->set_parameter_name("image");
+	{
+		MathGraph graph(gradient, VFXBlock::STAGE_INIT);
+		graph.system->add_parameter("image", VFXSystem::PARAM_TEXTURE, Variant());
+		CHECK(has_error_containing(graph.compile().errors, "Sample Gradient: Parameter image is a Texture, not a Gradient."));
+	}
+}
+
+TEST_CASE("[SceneTree][VFX] Operators: Noise needs a position") {
+	Ref<VFXOperatorNoise> noise;
+	noise.instantiate();
+	for (const VFXBlock::Stage stage : { VFXBlock::STAGE_INIT, VFXBlock::STAGE_UPDATE }) {
+		CAPTURE(int(stage));
+		// The graph links the position (a required input); with it unlinked the compile fails.
+		MathGraph graph(noise, stage);
+		VFXCompileResult result = graph.compile();
+		INFO(String("; ").join(result.errors));
+		CHECK(result.errors.is_empty());
+		noise->clear_input_link("position");
+		result = graph.compile();
+		CHECK(has_error_containing(result.errors, "Noise: Input position must be connected."));
+		// Frequency and offset have defaults and are not required.
+		CHECK_FALSE(has_error_containing(result.errors, "Input frequency"));
+		CHECK_FALSE(has_error_containing(result.errors, "Input offset"));
+	}
+}
+
+TEST_CASE("[SceneTree][VFX] Operators: toggling Noise vector changes its ports") {
+	Ref<VFXOperatorNoise> noise;
+	noise.instantiate();
+	LocalVector<VFXOperator::Port> ports;
+	noise->get_output_ports(ports);
+	VFX_REQUIRE(ports.size() == 1);
+	CHECK(ports[0].type == VFXOperator::PORT_FLOAT);
+
+	SIGNAL_WATCH(noise.ptr(), "changed");
+	SIGNAL_WATCH(noise.ptr(), "property_list_changed");
+	noise->set_vector(true);
+	SIGNAL_CHECK("changed", { {} });
+	SIGNAL_CHECK("property_list_changed", { {} });
+	ports.clear();
+	noise->get_output_ports(ports);
+	VFX_REQUIRE(ports.size() == 1);
+	CHECK(ports[0].type == VFXOperator::PORT_VECTOR3);
+
+	// The same value is nothing.
+	noise->set_vector(true);
+	SIGNAL_CHECK_FALSE("changed");
+	SIGNAL_CHECK_FALSE("property_list_changed");
+
+	noise->set_vector(false);
+	SIGNAL_CHECK("changed", { {} });
+	SIGNAL_CHECK("property_list_changed", { {} });
+	ports.clear();
+	noise->get_output_ports(ports);
+	VFX_REQUIRE(ports.size() == 1);
+	CHECK(ports[0].type == VFXOperator::PORT_FLOAT);
+	SIGNAL_UNWATCH(noise.ptr(), "property_list_changed");
+	SIGNAL_UNWATCH(noise.ptr(), "changed");
+}
+
+TEST_CASE("[SceneTree][VFX] Operators: a curve set after compiling is sampled") {
+	Ref<VFXSystem> system = make_input_system();
+	Ref<VFXEmitter> emitter = make_emitter();
+	system->add_emitter(emitter);
+	Ref<VFXOperatorSampleCurve> op;
+	op.instantiate();
+	emitter->add_operator(op, 1);
+	add_sink(emitter, VFXBlock::STAGE_UPDATE, 1, "value", VFXOperator::PORT_FLOAT);
+
+	// Compiled without a curve: nothing to sample, no shader yet.
+	CHECK(has_error_containing(system->get_emitter_errors(0), "Sample Curve: No curve."));
+	MessageQueue::get_singleton()->flush();
+
+	SIGNAL_WATCH(op.ptr(), "changed");
+	const Ref<Curve> curve = make_curve();
+	op->set_curve(curve);
+	SIGNAL_CHECK("changed", { {} });
+	MessageQueue::get_singleton()->flush();
+
+	CHECK(system->get_emitter_errors(0).is_empty());
+	const Ref<Shader> shader = system->get_emitter_shader(0);
+	VFX_REQUIRE(shader.is_valid());
+	CHECK(shader->get_code().contains("= texture(t_0, vec2(o1_t, 0.0)).r;"));
+	CHECK(shader->get_default_texture_parameter("t_0") == Ref<Texture>(op->get_curve_texture()));
+	CHECK(op->get_curve_texture()->get_curve() == curve);
+	SIGNAL_UNWATCH(op.ptr(), "changed");
+}
+
 // The operator type a block property is read as when it is linked, as the graph offers it
 // (VFXGraphOperators::get_block_input_rows()): a number, vector or colour that is not a choice.
 static bool linkable_type(const PropertyInfo &p_info, VFXOperator::PortType &r_type) {
@@ -2983,6 +3168,78 @@ TEST_CASE("[SceneTree][VFX] Operators: every linkable property a block shows rea
 	// The one the default constant used to hide.
 	CHECK(read.has("VFXBlockAttract.kill_radius"));
 	MessageQueue::get_singleton()->flush();
+}
+
+TEST_CASE("[VFX] Operators: one conversion rule") {
+	constexpr int TYPE_COUNT = 5;
+	for (int from = 0; from < TYPE_COUNT; from++) {
+		for (int to = 0; to < TYPE_COUNT; to++) {
+			const VFXOperator::PortType from_type = VFXOperator::PortType(from);
+			const VFXOperator::PortType to_type = VFXOperator::PortType(to);
+			const bool vector4_color = (from_type == VFXOperator::PORT_VECTOR4 && to_type == VFXOperator::PORT_COLOR) || (from_type == VFXOperator::PORT_COLOR && to_type == VFXOperator::PORT_VECTOR4);
+			const bool expected = from == to || from_type == VFXOperator::PORT_FLOAT || vector4_color;
+			INFO(VFXOperator::get_port_type_name(from_type), " -> ", VFXOperator::get_port_type_name(to_type));
+			CHECK(VFXOperator::can_convert(from_type, to_type) == expected);
+		}
+	}
+	// Spelled out once more, so a wrong expectation above shows.
+	CHECK(VFXOperator::can_convert(VFXOperator::PORT_FLOAT, VFXOperator::PORT_COLOR));
+	CHECK(VFXOperator::can_convert(VFXOperator::PORT_VECTOR4, VFXOperator::PORT_COLOR));
+	CHECK(VFXOperator::can_convert(VFXOperator::PORT_COLOR, VFXOperator::PORT_VECTOR4));
+	CHECK_FALSE(VFXOperator::can_convert(VFXOperator::PORT_VECTOR3, VFXOperator::PORT_FLOAT));
+	CHECK_FALSE(VFXOperator::can_convert(VFXOperator::PORT_VECTOR2, VFXOperator::PORT_VECTOR3));
+	CHECK_FALSE(VFXOperator::can_convert(VFXOperator::PORT_VECTOR3, VFXOperator::PORT_COLOR));
+}
+
+// The menu category of each operator class of the module.
+static HashMap<String, String> get_expected_categories() {
+	return {
+		{ "VFXOperatorConstant", "Inputs" },
+		{ "VFXOperatorParameter", "Inputs" },
+		{ "VFXOperatorAttribute", "Inputs" },
+		{ "VFXOperatorCollision", "Inputs" },
+		{ "VFXOperatorTime", "Inputs" },
+		{ "VFXOperatorRandom", "Inputs" },
+		{ "VFXOperatorBinary", "Math" },
+		{ "VFXOperatorUnary", "Math" },
+		{ "VFXOperatorMix", "Math" },
+		{ "VFXOperatorClamp", "Math" },
+		{ "VFXOperatorSmoothstep", "Math" },
+		{ "VFXOperatorRemap", "Math" },
+		{ "VFXOperatorVector", "Vector" },
+		{ "VFXOperatorCompose", "Vector" },
+		{ "VFXOperatorSplit", "Vector" },
+		{ "VFXOperatorSampleCurve", "Sampling" },
+		{ "VFXOperatorSampleGradient", "Sampling" },
+		{ "VFXOperatorNoise", "Sampling" },
+	};
+}
+
+TEST_CASE("[VFX] Operators: every operator has a menu category") {
+	const HashMap<String, String> expected = get_expected_categories();
+
+	LocalVector<StringName> inheriters;
+	ClassDB::get_inheriters_from_class("VFXOperator", inheriters);
+	int checked = 0;
+	for (const StringName &class_name : inheriters) {
+		// Not the operators other tests register.
+		if (!String(class_name).begins_with("VFXOperator") || !ClassDB::can_instantiate(class_name)) {
+			continue;
+		}
+		INFO(String(class_name));
+		const Ref<VFXOperator> op = Object::cast_to<VFXOperator>(ClassDB::instantiate(class_name));
+		VFX_REQUIRE(op.is_valid());
+		const String category = op->get_operator_category();
+		CHECK((category == "Inputs" || category == "Math" || category == "Vector" || category == "Sampling"));
+		const String *mapped = expected.getptr(String(class_name));
+		CHECK_MESSAGE(mapped != nullptr, "The class is not in the expected mapping.");
+		if (mapped) {
+			CHECK(category == *mapped);
+		}
+		checked++;
+	}
+	// A class of the mapping that is not registered is as wrong as an unmapped one.
+	CHECK(checked == int(expected.size()));
 }
 
 #ifdef TOOLS_ENABLED
@@ -3187,7 +3444,7 @@ TEST_CASE("[SceneTree][VFX] Operators: the graph refuses the connections the com
 
 	SUBCASE("Operator classes and the Add Operator menu") {
 		const PackedStringArray classes = graph->get_operator_classes();
-		// Operator classes registered by other tests (RoundTripOperator) go under Math.
+		// Operator classes registered by other tests (RoundTripOperator) are under "Other".
 		int test_classes = 0;
 		for (const String &class_name : classes) {
 			test_classes += class_name.begins_with("VFXOperator") ? 0 : 1;
@@ -3200,14 +3457,14 @@ TEST_CASE("[SceneTree][VFX] Operators: the graph refuses the connections the com
 			CAPTURE(name);
 			CHECK(classes.has(name));
 		}
-		// By the name a new one shows: "Add" (Binary) first, "Time" last.
-		CHECK(classes[0] == "VFXOperatorBinary");
-		CHECK(classes[classes.size() - 1] == "VFXOperatorTime");
+		// By the name a new one shows: "Add" (Binary) before "Time" (other tests' classes may
+		// come anywhere around them).
+		CHECK(classes.find("VFXOperatorBinary") < classes.find("VFXOperatorTime"));
 
 		PopupMenu *menu = graph->get_add_operator_menu();
 		REQUIRE(menu);
 		const char *groups[] = { "Inputs", "Math", "Vector", "Sampling" };
-		const int counts[] = { 6, 9 + 15 + 4 + test_classes, 5 + 2, 3 };
+		const int counts[] = { 6, 9 + 15 + 4, 5 + 2, 3 };
 		int item = 0;
 		for (int g = 0; g < 4; g++) {
 			// A title, then the groups.
@@ -3245,6 +3502,76 @@ TEST_CASE("[SceneTree][VFX] Operators: the graph refuses the connections the com
 	memdelete(graph);
 }
 
+TEST_CASE("[SceneTree][VFX] Operators: the add menu groups by category") {
+	const HashMap<String, String> expected = get_expected_categories();
+	VFXOperatorMenu *menu = memnew(VFXOperatorMenu);
+	menu->fill();
+	PopupMenu *popup = menu->get_popup();
+	VFX_REQUIRE(popup);
+
+	// The submenus, in the order of the items.
+	PackedStringArray titles;
+	LocalVector<PopupMenu *> submenus;
+	for (int i = 0; i < popup->get_item_count(); i++) {
+		if (popup->get_item_submenu_node(i)) {
+			titles.push_back(popup->get_item_text(i));
+			submenus.push_back(popup->get_item_submenu_node(i));
+		}
+	}
+	CAPTURE(String(", ").join(titles));
+	// Classes of other tests (a category of their own) may come after the four.
+	VFX_REQUIRE(titles.size() >= 4);
+	const char *groups[] = { "Inputs", "Math", "Vector", "Sampling" };
+	for (int g = 0; g < 4; g++) {
+		CAPTURE(groups[g]);
+		CHECK(titles[g] == groups[g]);
+		// Every item is an operator of the category, named as the operator names itself ...
+		HashSet<String> listed;
+		for (int i = 0; i < submenus[g]->get_item_count(); i++) {
+			const int id = submenus[g]->get_item_id(i);
+			const String class_name = menu->get_item_class(id);
+			INFO(class_name);
+			const String *mapped = expected.getptr(class_name);
+			CHECK_MESSAGE(mapped != nullptr, "The class is not in the expected mapping.");
+			if (mapped) {
+				CHECK(*mapped == groups[g]);
+			}
+			const Ref<VFXOperator> op = VFXGraphOperators::instantiate_operator(class_name, menu->get_item_operation(id));
+			VFX_REQUIRE(op.is_valid());
+			CHECK(submenus[g]->get_item_text(i) == op->get_operator_name());
+			listed.insert(class_name);
+		}
+		// ... and every operator of the category is there.
+		for (const KeyValue<String, String> &entry : expected) {
+			if (entry.value == groups[g]) {
+				INFO(entry.key);
+				CHECK(listed.has(entry.key));
+			}
+		}
+	}
+
+	// Choosing an item reports its class, and its operation where the class has them.
+	int multiply = -1;
+	for (int i = 0; i < submenus[1]->get_item_count(); i++) {
+		if (submenus[1]->get_item_text(i) == "Multiply") {
+			multiply = submenus[1]->get_item_id(i);
+		}
+	}
+	VFX_REQUIRE(multiply >= 0);
+	SIGNAL_WATCH(menu, "operator_chosen");
+	submenus[1]->emit_signal(SceneStringName(id_pressed), multiply);
+	Array chosen;
+	chosen.push_back(StringName("VFXOperatorBinary"));
+	chosen.push_back(int(VFXOperatorBinary::OPERATION_MULTIPLY));
+	Array emissions;
+	emissions.push_back(chosen);
+	SIGNAL_CHECK("operator_chosen", emissions);
+	SIGNAL_UNWATCH(menu, "operator_chosen");
+
+	memdelete(popup);
+	memdelete(menu);
+}
+
 TEST_CASE("[VFX] Operators: a copied emitter moves the placed operators with its column") {
 	Ref<VFXEmitter> source;
 	source.instantiate();
@@ -3269,6 +3596,77 @@ TEST_CASE("[VFX] Operators: a copied emitter moves the placed operators with its
 	CHECK(placed->get_meta("_vfx_graph_position", Variant()) == Variant(Vector2(100, 400)));
 	// One without a saved position keeps the default layout under its column.
 	CHECK_FALSE(copied_unplaced->has_meta("_vfx_graph_position"));
+}
+
+TEST_CASE("[VFX] Operators: a moved column takes its placed operators along") {
+	Ref<VFXEmitter> emitter;
+	emitter.instantiate();
+	Ref<VFXOperatorConstant> placed;
+	placed.instantiate();
+	placed->set_meta("_vfx_graph_position", Vector2(100, 400));
+	Ref<VFXOperatorConstant> unplaced;
+	unplaced.instantiate();
+	Ref<VFXOperatorConstant> dragged;
+	dragged.instantiate();
+	dragged->set_meta("_vfx_graph_position", Vector2(50, 50));
+	emitter->add_operator(placed, 1);
+	emitter->add_operator(unplaced, 2);
+	emitter->add_operator(dragged, 3);
+
+	HashSet<ObjectID> already_moved;
+	already_moved.insert(dragged->get_instance_id());
+	LocalVector<VFXGraphOperators::PositionChange> moves;
+	VFXGraphOperators::get_column_follow_moves(emitter, Vector2(200, -20), already_moved, moves);
+
+	// Only the placed one that the drag did not move: from its saved place by the column's delta.
+	VFX_REQUIRE(moves.size() == 1);
+	CHECK(moves[0].op == placed);
+	CHECK(moves[0].position == Vector2(300, 380));
+	CHECK(moves[0].old_position == Variant(Vector2(100, 400)));
+	// Nothing is saved by the helper itself.
+	CHECK(placed->get_meta("_vfx_graph_position", Variant()) == Variant(Vector2(100, 400)));
+	CHECK_FALSE(unplaced->has_meta("_vfx_graph_position"));
+
+	// A null emitter and no delta change nothing.
+	moves.clear();
+	VFXGraphOperators::get_column_follow_moves(Ref<VFXEmitter>(), Vector2(200, -20), already_moved, moves);
+	CHECK(moves.is_empty());
+	VFXGraphOperators::get_column_follow_moves(emitter, Vector2(), HashSet<ObjectID>(), moves);
+	CHECK(moves.is_empty());
+}
+
+TEST_CASE("[VFX] Operators: an operator added from an input feeds it by an output of its own type first") {
+	Ref<VFXOperatorCollision> collision;
+	collision.instantiate();
+	LocalVector<VFXOperator::Port> outputs;
+	collision->get_output_ports(outputs);
+	VFX_REQUIRE(outputs.size() == 3);
+
+	// A Vector3 input: `normal` (exact), not `collided` (a Float, which converts too).
+	const VFXOperator::Port *feeding = VFXGraphOperators::find_feeding_output(outputs, VFXOperator::PORT_VECTOR3);
+	VFX_REQUIRE(feeding != nullptr);
+	CHECK(feeding->name == StringName("normal"));
+
+	// A Float input: the first Float output.
+	feeding = VFXGraphOperators::find_feeding_output(outputs, VFXOperator::PORT_FLOAT);
+	VFX_REQUIRE(feeding != nullptr);
+	CHECK(feeding->name == StringName("collided"));
+
+	// No exact output: the first that converts (a Float to any type).
+	feeding = VFXGraphOperators::find_feeding_output(outputs, VFXOperator::PORT_COLOR);
+	VFX_REQUIRE(feeding != nullptr);
+	CHECK(feeding->name == StringName("collided"));
+
+	// Nothing converts a Vector3 to a Float.
+	Ref<VFXOperatorCompose> compose;
+	compose.instantiate();
+	compose->set_type(VFXOperator::PORT_VECTOR3);
+	LocalVector<VFXOperator::Port> vector_outputs;
+	compose->get_output_ports(vector_outputs);
+	VFX_REQUIRE(vector_outputs.size() == 1);
+	CHECK(vector_outputs[0].type == VFXOperator::PORT_VECTOR3);
+	CHECK(VFXGraphOperators::find_feeding_output(vector_outputs, VFXOperator::PORT_FLOAT) == nullptr);
+	CHECK(VFXGraphOperators::find_feeding_output(LocalVector<VFXOperator::Port>(), VFXOperator::PORT_FLOAT) == nullptr);
 }
 
 TEST_CASE("[VFX] Operators: undoing a rename puts back what already named the new name") {
@@ -3335,6 +3733,237 @@ TEST_CASE("[VFX] Operators: undoing a rename puts back what already named the ne
 	CHECK(curve->get_parameter_name() == StringName("power"));
 	CHECK(StringName(bound_to_gone->get_bindings()["amount"]) == StringName("power"));
 	CHECK(StringName(bound_to_speed->get_bindings()["amount"]) == StringName("speed"));
+}
+
+static bool is_indices(const LocalVector<int> &p_indices, const LocalVector<int> &p_expected) {
+	if (p_indices.size() != p_expected.size()) {
+		return false;
+	}
+	for (uint32_t i = 0; i < p_indices.size(); i++) {
+		if (p_indices[i] != p_expected[i]) {
+			return false;
+		}
+	}
+	return true;
+}
+
+TEST_CASE("[VFX] Operators: the parameter picker lists the parameters an operator can read") {
+	Ref<VFXSystem> system;
+	system.instantiate();
+	system->add_parameter("speed", VFXSystem::PARAM_FLOAT, 1.0);
+	system->add_parameter("count", VFXSystem::PARAM_INT, 2);
+	system->add_parameter("flag", VFXSystem::PARAM_BOOL, true);
+	system->add_parameter("dir", VFXSystem::PARAM_VECTOR3, Vector3(0, 1, 0));
+	system->add_parameter("fade", VFXSystem::PARAM_CURVE, make_curve());
+	system->add_parameter("tint", VFXSystem::PARAM_GRADIENT, make_gradient());
+	system->add_parameter("size", VFXSystem::PARAM_VECTOR2, Vector2(1, 1));
+	system->add_parameter("hue", VFXSystem::PARAM_COLOR, Color(1, 0, 0));
+	system->add_parameter("image", VFXSystem::PARAM_TEXTURE, Variant());
+
+	Ref<VFXOperatorParameter> parameter;
+	parameter.instantiate();
+	Ref<VFXOperatorSampleCurve> curve;
+	curve.instantiate();
+	Ref<VFXOperatorSampleGradient> gradient;
+	gradient.instantiate();
+	Ref<VFXOperatorConstant> constant;
+	constant.instantiate();
+
+	CHECK(VFXOperatorParameterProperty::has_parameter(parameter.ptr()));
+	CHECK(VFXOperatorParameterProperty::has_parameter(curve.ptr()));
+	CHECK(VFXOperatorParameterProperty::has_parameter(gradient.ptr()));
+	CHECK_FALSE(VFXOperatorParameterProperty::has_parameter(constant.ptr()));
+	CHECK_FALSE(VFXOperatorParameterProperty::has_parameter(nullptr));
+
+	// In the system's order.
+	LocalVector<int> readable;
+	VFXOperatorParameterProperty::get_readable_parameters(parameter.ptr(), system.ptr(), readable);
+	CHECK(is_indices(readable, { 0, 1, 3, 6, 7 }));
+	VFXOperatorParameterProperty::get_readable_parameters(curve.ptr(), system.ptr(), readable);
+	CHECK(is_indices(readable, { 4 }));
+	VFXOperatorParameterProperty::get_readable_parameters(gradient.ptr(), system.ptr(), readable);
+	CHECK(is_indices(readable, { 5 }));
+	VFXOperatorParameterProperty::get_readable_parameters(constant.ptr(), system.ptr(), readable);
+	CHECK(readable.is_empty());
+	// No system: none (the menu then has "None" only).
+	VFXOperatorParameterProperty::get_readable_parameters(parameter.ptr(), nullptr, readable);
+	CHECK(readable.is_empty());
+
+	// The operators' own rules (which their generate() applies; see the next case).
+	for (int type = VFXSystem::PARAM_FLOAT; type <= VFXSystem::PARAM_GRADIENT; type++) {
+		const VFXSystem::ParameterType parameter_type = VFXSystem::ParameterType(type);
+		CHECK(VFXOperatorParameterProperty::can_read(parameter.ptr(), parameter_type) == VFXOperatorParameter::can_read_type(parameter_type));
+		CHECK(VFXOperatorParameterProperty::can_read(curve.ptr(), parameter_type) == (parameter_type == VFXOperatorSampleCurve::PARAMETER_TYPE));
+		CHECK(VFXOperatorParameterProperty::can_read(gradient.ptr(), parameter_type) == (parameter_type == VFXOperatorSampleGradient::PARAMETER_TYPE));
+		CHECK_FALSE(VFXOperatorParameterProperty::can_read(constant.ptr(), parameter_type));
+	}
+}
+
+TEST_CASE("[SceneTree][VFX] Operators: the Parameter operator compiles exactly the types it can read") {
+	for (int type = VFXSystem::PARAM_FLOAT; type <= VFXSystem::PARAM_GRADIENT; type++) {
+		const VFXSystem::ParameterType parameter_type = VFXSystem::ParameterType(type);
+		CAPTURE(type);
+		Variant default_value;
+		switch (parameter_type) {
+			case VFXSystem::PARAM_FLOAT:
+				default_value = 1.0;
+				break;
+			case VFXSystem::PARAM_INT:
+				default_value = 2;
+				break;
+			case VFXSystem::PARAM_BOOL:
+				default_value = true;
+				break;
+			case VFXSystem::PARAM_VECTOR2:
+				default_value = Vector2(1, 2);
+				break;
+			case VFXSystem::PARAM_VECTOR3:
+				default_value = Vector3(1, 2, 3);
+				break;
+			case VFXSystem::PARAM_COLOR:
+				default_value = Color(1, 0.5, 0.25);
+				break;
+			case VFXSystem::PARAM_TEXTURE:
+				break;
+			case VFXSystem::PARAM_CURVE:
+				default_value = make_curve();
+				break;
+			case VFXSystem::PARAM_GRADIENT:
+				default_value = make_gradient();
+				break;
+		}
+		Ref<VFXSystem> system;
+		system.instantiate();
+		CHECK(system->add_parameter("value", parameter_type, default_value) == OK);
+		Ref<VFXEmitter> emitter = make_emitter();
+		system->add_emitter(emitter);
+		// Set to the parameter's type, as the picker sets it, and read by a sink of its output's
+		// type (so only the operator itself can fail).
+		Ref<VFXOperatorParameter> op;
+		op.instantiate();
+		op->set_parameter_name("value");
+		op->set_parameter_type(parameter_type);
+		emitter->add_operator(op, 1);
+		VFXOperator::Port port;
+		VFX_REQUIRE(op->find_output_port("value", port));
+		add_sink(emitter, VFXBlock::STAGE_UPDATE, 1, "value", port.type);
+
+		const VFXCompileResult result = VFXCompiler::compile(system, 0);
+		CHECK(result.errors.is_empty() == VFXOperatorParameter::can_read_type(parameter_type));
+		if (!VFXOperatorParameter::can_read_type(parameter_type)) {
+			CHECK(has_error_containing(result.errors, "Parameter: Parameter value cannot be read by an operator."));
+		}
+	}
+}
+
+// Applies what picking `p_parameter` changes as one action of `r_undo_redo`, as the picker's
+// "Set VFX Operator Parameter" does. Returns whether there was an action.
+static bool pick_operator_parameter(UndoRedo &r_undo_redo, const Ref<VFXOperator> &p_operator, const Ref<VFXSystem> &p_system, const StringName &p_parameter) {
+	Dictionary do_values;
+	Dictionary undo_values;
+	if (!VFXOperatorParameterProperty::get_pick_changes(p_operator.ptr(), p_system.ptr(), p_parameter, do_values, undo_values)) {
+		return false;
+	}
+	r_undo_redo.create_action("Set VFX Operator Parameter");
+	for (const KeyValue<Variant, Variant> &entry : do_values) {
+		r_undo_redo.add_do_property(p_operator.ptr(), entry.key, entry.value);
+		r_undo_redo.add_undo_property(p_operator.ptr(), entry.key, undo_values[entry.key]);
+	}
+	r_undo_redo.commit_action();
+	return true;
+}
+
+TEST_CASE("[VFX] Operators: picking a parameter sets its name and the Parameter operator's type") {
+	Ref<VFXSystem> system;
+	system.instantiate();
+	system->add_parameter("speed", VFXSystem::PARAM_FLOAT, 1.0);
+	system->add_parameter("count", VFXSystem::PARAM_INT, 2);
+	system->add_parameter("flag", VFXSystem::PARAM_BOOL, true);
+	system->add_parameter("dir", VFXSystem::PARAM_VECTOR3, Vector3(0, 1, 0));
+	system->add_parameter("fade", VFXSystem::PARAM_CURVE, make_curve());
+	Ref<VFXEmitter> emitter = make_emitter();
+	system->add_emitter(emitter);
+	// The Parameter operator feeds a Float input.
+	Ref<TestBlock> block = add_reading_block(emitter, VFXBlock::STAGE_UPDATE);
+	Ref<VFXOperatorParameter> op;
+	op.instantiate();
+	op->set_parameter_name("speed");
+	emitter->add_operator(op, 1);
+	block->link_property("amount", 1, "value");
+	CHECK(VFXCompiler::compile(system, 0).errors.is_empty());
+
+	Dictionary do_values;
+	Dictionary undo_values;
+	// The current one: nothing to do.
+	CHECK_FALSE(VFXOperatorParameterProperty::get_pick_changes(op.ptr(), system.ptr(), "speed", do_values, undo_values));
+	CHECK(do_values.is_empty());
+	// Not a parameter the operator can read, or not in the system: refused.
+	ERR_PRINT_OFF;
+	CHECK_FALSE(VFXOperatorParameterProperty::get_pick_changes(op.ptr(), system.ptr(), "flag", do_values, undo_values));
+	CHECK_FALSE(VFXOperatorParameterProperty::get_pick_changes(op.ptr(), system.ptr(), "fade", do_values, undo_values));
+	CHECK_FALSE(VFXOperatorParameterProperty::get_pick_changes(op.ptr(), system.ptr(), "gone", do_values, undo_values));
+	CHECK_FALSE(VFXOperatorParameterProperty::get_pick_changes(op.ptr(), nullptr, "speed", do_values, undo_values));
+	ERR_PRINT_ON;
+
+	// Another Float: the name only.
+	system->add_parameter("pace", VFXSystem::PARAM_FLOAT, 3.0);
+	CHECK(VFXOperatorParameterProperty::get_pick_changes(op.ptr(), system.ptr(), "pace", do_values, undo_values));
+	CHECK(do_values.size() == 1);
+	CHECK(StringName(do_values["parameter_name"]) == StringName("pace"));
+	CHECK(StringName(undo_values["parameter_name"]) == StringName("speed"));
+
+	// A Vector3 on a Parameter operator linked to a Float input (review focus 3): the name and the
+	// type in one action; the output port follows, and the link that no longer fits is a type
+	// mismatch of the reader, not a crash.
+	UndoRedo undo_redo;
+	CHECK(pick_operator_parameter(undo_redo, op, system, "dir"));
+	CHECK(op->get_parameter_name() == StringName("dir"));
+	CHECK(op->get_parameter_type() == VFXSystem::PARAM_VECTOR3);
+	VFXOperator::Port port;
+	VFX_REQUIRE(op->find_output_port("value", port));
+	CHECK(port.type == VFXOperator::PORT_VECTOR3);
+	VFXCompileResult result = VFXCompiler::compile(system, 0);
+	VFX_REQUIRE(result.errors.size() == 1);
+	CHECK(result.errors[0].contains("expects a Float but Parameter.value is a Vector3"));
+	CHECK(undo_redo.get_history_count() == 1);
+
+	// One undo puts both back, and the error goes.
+	undo_redo.undo();
+	CHECK(op->get_parameter_name() == StringName("speed"));
+	CHECK(op->get_parameter_type() == VFXSystem::PARAM_FLOAT);
+	CHECK(VFXCompiler::compile(system, 0).errors.is_empty());
+	undo_redo.redo();
+	CHECK(op->get_parameter_type() == VFXSystem::PARAM_VECTOR3);
+	undo_redo.undo();
+
+	// An Int: the type follows too (it reads as a float).
+	CHECK(pick_operator_parameter(undo_redo, op, system, "count"));
+	CHECK(op->get_parameter_type() == VFXSystem::PARAM_INT);
+	CHECK(VFXCompiler::compile(system, 0).errors.is_empty());
+
+	// "None" clears the name and leaves the type.
+	CHECK(pick_operator_parameter(undo_redo, op, system, StringName()));
+	CHECK(op->get_parameter_name() == StringName());
+	CHECK(op->get_parameter_type() == VFXSystem::PARAM_INT);
+	// With no system too (an operator outside the dock's system).
+	CHECK_FALSE(VFXOperatorParameterProperty::get_pick_changes(op.ptr(), nullptr, StringName(), do_values, undo_values));
+	undo_redo.undo();
+	CHECK(VFXOperatorParameterProperty::get_pick_changes(op.ptr(), nullptr, StringName(), do_values, undo_values));
+
+	// A parameter that was retyped: picking it again retypes the operator only.
+	CHECK(system->set_parameter_type("count", VFXSystem::PARAM_VECTOR2) == OK);
+	CHECK(VFXOperatorParameterProperty::get_pick_changes(op.ptr(), system.ptr(), "count", do_values, undo_values));
+	CHECK(do_values.size() == 1);
+	CHECK(int(do_values["parameter_type"]) == VFXSystem::PARAM_VECTOR2);
+	CHECK(int(undo_values["parameter_type"]) == VFXSystem::PARAM_INT);
+
+	// Sample Curve: the name only.
+	Ref<VFXOperatorSampleCurve> curve;
+	curve.instantiate();
+	CHECK(VFXOperatorParameterProperty::get_pick_changes(curve.ptr(), system.ptr(), "fade", do_values, undo_values));
+	CHECK(do_values.size() == 1);
+	CHECK(StringName(do_values["parameter_name"]) == StringName("fade"));
+	CHECK(StringName(undo_values["parameter_name"]) == StringName());
 }
 
 #endif // TOOLS_ENABLED

@@ -58,20 +58,16 @@ Variant::Type variant_type(VFXOperator::PortType p_type) {
 	}
 }
 
-VFXOperator::Port make_port(const StringName &p_name, VFXOperator::PortType p_type, real_t p_default = 0.0) {
-	VFXOperator::Port port;
-	port.name = p_name;
-	port.type = p_type;
-	port.default_value = Vector4(p_default, p_default, p_default, p_default);
-	return port;
-}
-
 } // namespace
 
 // VFXOperatorConstant
 
 String VFXOperatorConstant::get_operator_name() const {
 	return "Constant";
+}
+
+String VFXOperatorConstant::get_operator_category() const {
+	return "Inputs";
 }
 
 void VFXOperatorConstant::get_input_ports(LocalVector<Port> &r_ports) const {
@@ -112,6 +108,19 @@ String VFXOperatorParameter::get_parameter_type_name(VFXSystem::ParameterType p_
 			return "Gradient";
 	}
 	return String();
+}
+
+bool VFXOperatorParameter::can_read_type(VFXSystem::ParameterType p_type) {
+	switch (p_type) {
+		case VFXSystem::PARAM_FLOAT:
+		case VFXSystem::PARAM_INT:
+		case VFXSystem::PARAM_VECTOR2:
+		case VFXSystem::PARAM_VECTOR3:
+		case VFXSystem::PARAM_COLOR:
+			return true;
+		default:
+			return false;
+	}
 }
 
 VFXOperator::PortType VFXOperatorParameter::_port_type(VFXSystem::ParameterType p_type) {
@@ -156,6 +165,10 @@ String VFXOperatorParameter::get_operator_name() const {
 	return "Parameter";
 }
 
+String VFXOperatorParameter::get_operator_category() const {
+	return "Inputs";
+}
+
 void VFXOperatorParameter::get_input_ports(LocalVector<Port> &r_ports) const {
 }
 
@@ -173,7 +186,7 @@ void VFXOperatorParameter::generate(VFXCodeBuilder &p_builder, const LocalVector
 		return;
 	}
 	const VFXSystem::ParameterType actual = system->get_parameter_type(index);
-	if (actual == VFXSystem::PARAM_BOOL || actual == VFXSystem::PARAM_TEXTURE || actual == VFXSystem::PARAM_CURVE || actual == VFXSystem::PARAM_GRADIENT) {
+	if (!can_read_type(actual)) {
 		p_builder.error(vformat("Parameter %s cannot be read by an operator.", parameter_name));
 		r_outputs.push_back(zero_literal(port_type));
 		return;
@@ -188,10 +201,9 @@ void VFXOperatorParameter::generate(VFXCodeBuilder &p_builder, const LocalVector
 }
 
 bool VFXOperatorParameter::rename_parameter(const StringName &p_from, const StringName &p_to) {
-	if (parameter_name != p_from) {
+	if (!_rename_parameter_name(parameter_name, p_from, p_to)) {
 		return false;
 	}
-	parameter_name = p_to;
 	emit_changed();
 	return true;
 }
@@ -264,6 +276,10 @@ VFXOperator::PortType VFXOperatorAttribute::get_custom_type() const {
 
 String VFXOperatorAttribute::get_operator_name() const {
 	return "Attribute";
+}
+
+String VFXOperatorAttribute::get_operator_category() const {
+	return "Inputs";
 }
 
 void VFXOperatorAttribute::get_input_ports(LocalVector<Port> &r_ports) const {
@@ -353,6 +369,10 @@ String VFXOperatorCollision::get_operator_name() const {
 	return "Collision";
 }
 
+String VFXOperatorCollision::get_operator_category() const {
+	return "Inputs";
+}
+
 void VFXOperatorCollision::get_input_ports(LocalVector<Port> &r_ports) const {
 }
 
@@ -378,6 +398,10 @@ String VFXOperatorTime::get_operator_name() const {
 	return "Time";
 }
 
+String VFXOperatorTime::get_operator_category() const {
+	return "Inputs";
+}
+
 void VFXOperatorTime::get_input_ports(LocalVector<Port> &r_ports) const {
 }
 
@@ -395,6 +419,10 @@ void VFXOperatorTime::generate(VFXCodeBuilder &p_builder, const LocalVector<Stri
 
 String VFXOperatorRandom::get_operator_name() const {
 	return "Random";
+}
+
+String VFXOperatorRandom::get_operator_category() const {
+	return "Inputs";
 }
 
 void VFXOperatorRandom::get_input_ports(LocalVector<Port> &r_ports) const {
