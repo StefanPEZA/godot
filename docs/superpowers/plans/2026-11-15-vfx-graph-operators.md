@@ -24,6 +24,8 @@
 - Build: `scons platform=windows target=editor tests=yes` from the repo root, incremental, never clean, one build at a time. Tests: `bin\godot.windows.editor.x86_64.console.exe --test --test-case="*[VFX]*"`. New test cases are named `"[VFX] Operators: ..."` or `"[SceneTree][VFX] Operators: ..."` so `--test-case="*Operators:*"` runs them alone.
 - New tests go in `modules/vfx/tests/test_vfx_operators.h`, which `#include "test_vfx.h"` and opens `namespace TestVFXOperators { using namespace TestVFX; ... }` to reuse `make_emitter`, `make_block`, `TestBlock`, `TestOutput`, `is_valid_shader`, `has_error_containing`, `add_instance`, `process_material`, `VFX_REQUIRE`.
 - Operator display names used in messages: exactly the `get_operator_name()` values listed in each task.
+- Editor checks (Tasks 8–10) use the **local godot-ai checkout** `D:\github\godot-ai`, never an AssetLib or GitHub release. The MCP server already runs from its `.venv` (the `godot-ai` entry in `~/.claude.json`). The scratch project, outside the repository (e.g. `%TEMP%\vfx_ops_scratch`), gets the add-on as a junction: `New-Item -ItemType Junction -Path <project>\addons\godot_ai -Target D:\github\godot-ai\plugin\addons\godot_ai`, with the plugin enabled in `project.godot`.
+- The editor is launched on the **second display** (DISPLAY2, at x = -1920; the primary is DISPLAY1): `bin\godot.windows.editor.x86_64.console.exe --editor --path <project> --screen <index of DISPLAY2>`. Confirm the window's position is at x < 0 (e.g. `DisplayServer.window_get_position()` through godot-ai), and fix the index if it is not.
 
 ## Review Focus
 
