@@ -1,0 +1,236 @@
+/**************************************************************************/
+/*  vfx_graph.h                                                           */
+/**************************************************************************/
+/*                         This file is part of:                          */
+/*                             GODOT ENGINE                               */
+/*                        https://godotengine.org                         */
+/**************************************************************************/
+/* Copyright (c) 2014-present Godot Engine contributors (see AUTHORS.md). */
+/* Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.                  */
+/*                                                                        */
+/* Permission is hereby granted, free of charge, to any person obtaining  */
+/* a copy of this software and associated documentation files (the        */
+/* "Software"), to deal in the Software without restriction, including    */
+/* without limitation the rights to use, copy, modify, merge, publish,    */
+/* distribute, sublicense, and/or sell copies of the Software, and to     */
+/* permit persons to whom the Software is furnished to do so, subject to  */
+/* the following conditions:                                              */
+/*                                                                        */
+/* The above copyright notice and this permission notice shall be         */
+/* included in all copies or substantial portions of the Software.        */
+/*                                                                        */
+/* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,        */
+/* EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF     */
+/* MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. */
+/* IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY   */
+/* CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,   */
+/* TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE      */
+/* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
+/**************************************************************************/
+
+#pragma once
+
+#include "../vfx_system.h"
+
+#include "core/object/undo_redo.h"
+#include "scene/gui/graph_edit.h"
+
+class Button;
+class EditorUndoRedoManager;
+class GraphNode;
+class Label;
+class PopupMenu;
+
+// Starts an undo/redo action for an edit of `p_system` and pins every object added to it to
+// that history, so new emitters and blocks (which have no path yet) never cause a history
+// mismatch. MERGE_ENDS suits a value dragged with a slider (one action per drag).
+EditorUndoRedoManager *vfx_begin_action(const String &p_name, Object *p_system, UndoRedo::MergeMode p_merge_mode = UndoRedo::MERGE_DISABLE);
+
+// The effect graph: one column per emitter of four GraphNodes (Spawn, Initialize, Update,
+// Output), joined top to bottom by flow arrows drawn by the graph itself (they are not
+// GraphEdit connections, so they cannot be edited). Event links are GraphEdit connections from
+// an emitter's Update node (output port) to another emitter's Spawn node (input port).
+//
+// Each context node lists the errors of its emitter that belong to it (validation and compile
+// errors, see get_emitter_errors()) in a red label at its bottom, and the emitter's name, the
+// title of the column, turns red.
+//
+// The graph only reads the system: every edit is one EditorUndoRedoManager action, and the
+// graph is rebuilt (deferred, once per frame) when the system emits `changed` and something it
+// shows is different (an edit of a block property it does not show costs nothing). A rebuild keeps
+// the scroll offset and zoom (GraphEdit state that is not touched) and the selection (stored by
+// emitter and context, and by block). Column positions are saved on each emitter as the
+// metadata `_vfx_graph_position` (in unscaled graph units), written through undo/redo when a
+// node drag ends.
+class VFXGraph : public GraphEdit {
+	GDCLASS(VFXGraph, GraphEdit);
+
+public:
+	enum Context {
+		CONTEXT_SPAWN,
+		CONTEXT_INITIALIZE,
+		CONTEXT_UPDATE,
+		CONTEXT_OUTPUT,
+		CONTEXT_MAX,
+	};
+
+	static constexpr int PORT_TYPE_EVENT = 1;
+	// Horizontal distance between the default positions of two columns, in unscaled units.
+	static constexpr float COLUMN_SPACING = 280.0;
+
+private:
+	struct Column {
+		ObjectID emitter;
+		Vector2 origin; // Position of the Spawn node, in unscaled graph units.
+		GraphNode *nodes[CONTEXT_MAX] = {};
+		Vector2 offsets[CONTEXT_MAX]; // Of each node from the scaled origin, set by the layout.
+		Label *name_label = nullptr;
+		Label *error_labels[CONTEXT_MAX] = {}; // Null where the node has no error.
+	};
+
+	struct BlockType {
+		StringName class_name;
+		String name;
+		uint32_t stages = 0;
+	};
+
+	struct SelectedNode {
+		ObjectID emitter;
+		Context context = CONTEXT_SPAWN;
+	};
+
+	struct BlockButton {
+		ObjectID block;
+		Button *button = nullptr;
+	};
+
+	Ref<VFXSystem> system;
+	LocalVector<Column> columns;
+	ObjectID selected_block;
+	// The emitter whose Spawn node the next rebuild selects (one just added or duplicated).
+	ObjectID select_after_rebuild;
+	// The name button of every block row, for the selection highlight.
+	LocalVector<BlockButton> block_buttons;
+	// Block types offered by "Add Block", sorted by name. Filled on first use.
+	LocalVector<BlockType> block_types;
+
+	bool rebuild_queued = false;
+	// The queued rebuild happens even if what the graph shows looks the same (theme, metadata).
+	bool rebuild_forced = false;
+	// What the graph shows, as of the last rebuild (see _compute_signature()).
+	String shown_signature;
+	bool layout_queued = false;
+	// A new system scrolls so its first column clears the zoom toolbar, once the graph has a size.
+	bool initial_scroll_pending = false;
+	// Set while the graph changes its own nodes (rebuild, layout, restoring the selection), so
+	// the signals that causes are not taken as user input.
+	bool updating = false;
+
+	void _system_changed();
+	void _queue_rebuild(bool p_forced);
+	void _process_queued_rebuild();
+	// Everything the nodes show, as text: two equal signatures give the same graph.
+	String _compute_signature();
+	void _rebuild();
+	void _build_column(int p_index);
+	GraphNode *_add_context_node(int p_column, Context p_context, const String &p_title);
+	void _add_block_rows(GraphNode *p_node, int p_column, VFXBlock::Stage p_stage);
+	// Filled when the menu first opens, not on every rebuild.
+	void _fill_add_block_menu(PopupMenu *p_popup, int p_stage);
+	// The contexts (bits of 1 << Context) an error message of the emitter belongs to.
+	uint32_t _get_error_contexts(const Ref<VFXEmitter> &p_emitter, const String &p_error) const;
+	void _add_errors(int p_column, const PackedStringArray &p_errors);
+	void _apply_initial_scroll();
+	void _queue_layout();
+	void _layout();
+	void _layout_column(int p_column);
+	void _update_block_highlight();
+
+	// Where `p_name` is in the graph; false if it is not one of the context nodes.
+	bool _find_node(const StringName &p_name, int &r_column, Context &r_context) const;
+	Ref<VFXEmitter> _get_emitter(int p_index) const;
+	// The stored column position of the emitter, or its default one.
+	Vector2 _get_saved_position(int p_index) const;
+	// A position right of `p_from` that no column is near.
+	Vector2 _find_free_position(const Vector2 &p_from) const;
+	String _make_unique_emitter_name(const String &p_base) const;
+	const LocalVector<BlockType> &_get_block_types();
+	// Writes the column positions that differ from the saved ones, as one action.
+	void _commit_positions();
+	// Undo sets the event target of every emitter there is now back to what it is now.
+	void _add_undo_event_targets(EditorUndoRedoManager *p_undo_redo);
+
+	void _node_moved(int p_column, int p_context);
+	void _end_node_move();
+	void _node_selected(Node *p_node);
+	void _node_deselected(Node *p_node);
+	void _connection_request(const StringName &p_from, int p_from_port, const StringName &p_to, int p_to_port);
+	void _disconnection_request(const StringName &p_from, int p_from_port, const StringName &p_to, int p_to_port);
+
+	void _block_pressed(int p_column, int p_stage, int p_index);
+	void _block_toggled(bool p_pressed, int p_column, int p_stage, int p_index);
+	void _block_remove_pressed(int p_column, int p_stage, int p_index);
+	void _add_block_id_pressed(int p_id, int p_column, int p_stage);
+	void _output_type_selected(int p_index, int p_column);
+	Variant _block_get_drag_data(const Point2 &p_pos, int p_column, int p_stage, int p_index, Control *p_row);
+	bool _block_can_drop_data(const Point2 &p_pos, const Variant &p_data, int p_column, int p_stage, int p_index, Control *p_row) const;
+	void _block_drop_data(const Point2 &p_pos, const Variant &p_data, int p_column, int p_stage, int p_index, Control *p_row);
+
+protected:
+	void _notification(int p_what);
+	static void _bind_methods();
+
+public:
+	static const char *get_output_class(int p_type);
+	static String get_output_type_name(int p_type);
+	static constexpr int OUTPUT_TYPE_COUNT = 3;
+
+	void set_system(const Ref<VFXSystem> &p_system);
+	Ref<VFXSystem> get_system() const;
+
+	virtual bool is_node_hover_valid(const StringName &p_from, int p_from_port, const StringName &p_to, int p_to_port) override;
+
+	// Edit operations, each one undo/redo action; the controls of the graph and the toolbar of
+	// the dock call these. Also bound for scripted checks.
+	// Appends an emitter with a billboard output, right of the other columns. Returns its index.
+	int add_emitter();
+	void remove_emitter(int p_index);
+	// Appends a deep copy (blocks and output are copied, not shared) without its event link,
+	// right of the original. Returns its index.
+	int duplicate_emitter(int p_index);
+	// Returns false if the class is not a block type that supports the stage.
+	bool add_block(int p_emitter, int p_stage, const StringName &p_class);
+	void remove_block(int p_emitter, int p_stage, int p_index);
+	void move_block(int p_emitter, int p_stage, int p_from, int p_to);
+	void set_block_enabled(int p_emitter, int p_stage, int p_index, bool p_enabled);
+	// Links the source's events to the target and switches the target to SPAWN_EVENT. A target
+	// has one source: another emitter that targeted it loses its link.
+	void connect_event(int p_source, int p_target);
+	void disconnect_event(int p_source);
+	void set_output_type(int p_emitter, const StringName &p_class);
+	// Moves the column of the emitter (unscaled graph units), as dragging one of its nodes does.
+	void set_emitter_position(int p_index, const Vector2 &p_position);
+	Vector2 get_emitter_position(int p_index) const;
+
+	// Selection. Selecting a block or a node emits the matching signal; the dock inspects it.
+	void select_block(int p_emitter, int p_stage, int p_index);
+	Ref<VFXBlock> get_selected_block() const;
+	void select_context(int p_emitter, int p_context);
+	// The emitter of the selected block, else of the first selected node, else -1.
+	int get_selected_emitter() const;
+
+	// Introspection for scripted checks.
+	GraphNode *get_context_node(int p_emitter, int p_context) const;
+	// The item texts of the "Add Block" menu of the Initialize or Update node.
+	PackedStringArray get_add_block_menu_items(int p_emitter, int p_stage);
+	// The block class names that support the stage, sorted by block name.
+	PackedStringArray get_block_classes(int p_stage);
+	// The text of the error label at the bottom of a context node, or "" if it has none.
+	String get_error_text(int p_emitter, int p_context) const;
+	// Whether the column title (the emitter's name) shows that the emitter has errors.
+	bool has_error_title(int p_emitter) const;
+	// Rebuilds the graph, deferred, even if nothing it shows seems to have changed.
+	void queue_rebuild();
+
+	VFXGraph();
+};

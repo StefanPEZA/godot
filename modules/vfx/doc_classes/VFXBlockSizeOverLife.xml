@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="VFXBlockSizeOverLife" inherits="VFXBlock" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		An Update block that changes the size of a particle over its life with a curve.
+	</brief_description>
+	<description>
+		Multiplies the size a particle had after its Initialize blocks by [member curve] sampled at the particle's age, a fraction from [code]0.0[/code] at birth to [code]1.0[/code] at the end of its life. The size multiplier of each frame is the value of the curve.
+		Without a curve (and without a binding for it) the block does nothing.
+	</description>
+	<tutorials>
+	</tutorials>
+	<members>
+		<member name="curve" type="Curve" setter="set_curve" getter="get_curve">
+			The size multiplier along the particle's life. A change of the curve updates the effect.
+		</member>
+	</members>
+</class>

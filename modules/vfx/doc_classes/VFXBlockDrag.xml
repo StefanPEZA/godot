@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="VFXBlockDrag" inherits="VFXBlock" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		An Update block that slows particles down.
+	</brief_description>
+	<description>
+		Linear drag: every frame the velocity is multiplied by [code]exp(-coefficient * delta)[/code], so a second of drag is the same at any frame rate. After one second the velocity is the fraction [code]exp(-coefficient)[/code] of what it was.
+	</description>
+	<tutorials>
+	</tutorials>
+	<members>
+		<member name="coefficient" type="float" setter="set_coefficient" getter="get_coefficient" default="1.0">
+			The strength of the drag, in [code]1/s[/code]. A negative value counts as [code]0.0[/code], which is no drag.
+		</member>
+	</members>
+</class>

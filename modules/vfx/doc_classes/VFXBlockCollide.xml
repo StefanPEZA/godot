@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="VFXBlockCollide" inherits="VFXBlock" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		An Update block that reacts to collisions with the collision nodes of the scene.
+	</brief_description>
+	<description>
+		Responds to the collisions the engine detects between particles and [GPUParticlesCollision3D] nodes in the scene, see [enum Response]. Without such nodes nothing collides. The effect is modelled on the rigid collision of [ParticleProcessMaterial]: a colliding particle is pushed out of the collider and loses the velocity component into it.
+		Whatever the response, an [constant VFXEmitter.EVENT_ON_COLLISION] event of the emitter fires for each collision. This includes the [constant RESPONSE_KILL] response: the particle is deactivated but the event is still sent, because the emitter's code writes it after the Update blocks.
+	</description>
+	<tutorials>
+	</tutorials>
+	<members>
+		<member name="bounce" type="float" setter="set_bounce" getter="get_bounce" default="0.5">
+			For [constant RESPONSE_BOUNCE]: how much of the velocity into the collider is given back, from [code]0.0[/code] (none) to [code]1.0[/code] (all); values are clamped to that range. An impact that is too slow to bounce (the speed into the collider is below [code]2 / (1 + bounce)[/code] metres per second) makes the particle slide instead, so a particle at rest does not jitter.
+		</member>
+		<member name="friction" type="float" setter="set_friction" getter="get_friction" default="0.1">
+			The fraction of the velocity along the surface that is lost at each collision, from [code]0.0[/code] to [code]1.0[/code]; values are clamped to that range. It is used by [constant RESPONSE_BOUNCE] and [constant RESPONSE_SLIDE].
+		</member>
+		<member name="response" type="int" setter="set_response" getter="get_response" enum="VFXBlockCollide.Response" default="0">
+			What happens to a particle that collides, see [enum Response].
+		</member>
+	</members>
+	<constants>
+		<constant name="RESPONSE_BOUNCE" value="0" enum="Response">
+			The particle is pushed out of the collider and its velocity is reflected, scaled by [member bounce] and reduced by [member friction].
+		</constant>
+		<constant name="RESPONSE_SLIDE" value="1" enum="Response">
+			The particle is pushed out of the collider and the velocity component into it is removed, so it slides along the surface; [member friction] slows it.
+		</constant>
+		<constant name="RESPONSE_KILL" value="2" enum="Response">
+			The particle is deactivated. An on-collision event still fires.
+		</constant>
+	</constants>
+</class>

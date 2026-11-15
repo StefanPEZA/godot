@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="VFXBlockVelocity" inherits="VFXBlock" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		An Initialize block that gives a particle a random speed along a direction.
+	</brief_description>
+	<description>
+		Sets (not adds to) the velocity of the particle to a random speed along a direction, see [enum Mode]. The speed is a random number between [member speed_min] and [member speed_max], in metres per second. The direction is in emitter space.
+	</description>
+	<tutorials>
+	</tutorials>
+	<members>
+		<member name="direction" type="Vector3" setter="set_direction" getter="get_direction" default="Vector3(0, 1, 0)">
+			For [constant MODE_DIRECTION] and [constant MODE_CONE]: the direction, in emitter space. The vector is normalized; the zero vector falls back to [code]Vector3(0, 1, 0)[/code]. It is not used in [constant MODE_RADIAL].
+		</member>
+		<member name="mode" type="int" setter="set_mode" getter="get_mode" enum="VFXBlockVelocity.Mode" default="0">
+			How the direction of the velocity is chosen, see [enum Mode].
+		</member>
+		<member name="speed_max" type="float" setter="set_speed_max" getter="get_speed_max" default="1.0">
+			The largest speed, in metres per second. The speed of each particle is a random number between [member speed_min] and [member speed_max]. Negative speeds send the particle opposite to the direction.
+		</member>
+		<member name="speed_min" type="float" setter="set_speed_min" getter="get_speed_min" default="1.0">
+			The smallest speed, in metres per second.
+		</member>
+		<member name="spread_degrees" type="float" setter="set_spread_degrees" getter="get_spread_degrees" default="15.0">
+			For [constant MODE_CONE]: the half-angle in degrees of the cone around [member direction] that the direction is chosen in. The value is clamped to [code][lb]0, 180[rb][/code] degrees; at [code]180.0[/code] every direction is possible.
+		</member>
+	</members>
+	<constants>
+		<constant name="MODE_DIRECTION" value="0" enum="Mode">
+			Every particle moves along [member direction].
+		</constant>
+		<constant name="MODE_CONE" value="1" enum="Mode">
+			The direction is a uniformly random direction within [member spread_degrees] of [member direction].
+		</constant>
+		<constant name="MODE_RADIAL" value="2" enum="Mode">
+			The direction points away from the emission origin, from the origin through the particle's position, which is useful after a [VFXBlockPositionShape]. If the particle is exactly on the origin the direction is random. [member direction] and [member spread_degrees] are not used.
+		</constant>
+	</constants>
+</class>

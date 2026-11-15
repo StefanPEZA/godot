@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="VFXBlockPositionShape" inherits="VFXBlock" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		An Initialize block that offsets a particle from the emission origin by a random point of a shape.
+	</brief_description>
+	<description>
+		Moves each particle away from the emission origin by a random point of a shape ([member shape]). The offset is in emitter space and is added to the particle's position, so with an [constant VFXEmitter.SPAWN_EVENT] emitter it is an offset from the place the source particle was.
+		All volumes and surfaces are sampled uniformly. Lengths are in metres. Negative radii, heights and extents count as [code]0.0[/code].
+	</description>
+	<tutorials>
+	</tutorials>
+	<members>
+		<member name="angle_degrees" type="float" setter="set_angle_degrees" getter="get_angle_degrees" default="30.0">
+			For [constant SHAPE_CONE]: the half-angle in degrees by which the side of the cone leans out from the +Y axis, so the radius grows by the tangent of the angle for each metre of height. The value is clamped to [code][lb]0, 89[rb][/code] degrees. At [code]0.0[/code] the cone is a cylinder.
+		</member>
+		<member name="extents" type="Vector3" setter="set_extents" getter="get_extents" default="Vector3(1, 1, 1)">
+			For [constant SHAPE_BOX]: the half sizes of the box on each axis, in metres. The box is centred on the emission origin.
+		</member>
+		<member name="height" type="float" setter="set_height" getter="get_height" default="1.0">
+			For [constant SHAPE_CONE]: the length of the cone along +Y, in metres.
+		</member>
+		<member name="inner_radius" type="float" setter="set_inner_radius" getter="get_inner_radius" default="0.0">
+			For the volumes of [constant SHAPE_SPHERE] and [constant SHAPE_RING]: the radius in metres of the empty core. Particles are spawned between [member inner_radius] and [member radius]. It is clamped to [code][lb]0, radius[rb][/code]. It is not used by the other shapes, nor when [member surface_only] is [code]true[/code].
+		</member>
+		<member name="radius" type="float" setter="set_radius" getter="get_radius" default="1.0">
+			In metres. For [constant SHAPE_SPHERE] and [constant SHAPE_RING]: the radius. For [constant SHAPE_CONE]: the radius of the disc at its base.
+		</member>
+		<member name="shape" type="int" setter="set_shape" getter="get_shape" enum="VFXBlockPositionShape.Shape" default="0">
+			The shape particles are spawned in, see [enum Shape].
+		</member>
+		<member name="surface_only" type="bool" setter="set_surface_only" getter="is_surface_only" default="false">
+			If [code]true[/code], particles are spawned on the surface of the shape instead of in its volume: the sphere's surface, the box's faces (chosen in proportion to their area), the ring's circle of [member radius], or the side wall of the cone. It has no effect on [constant SHAPE_POINT].
+		</member>
+	</members>
+	<constants>
+		<constant name="SHAPE_POINT" value="0" enum="Shape">
+			No offset: particles spawn at the emission origin.
+		</constant>
+		<constant name="SHAPE_SPHERE" value="1" enum="Shape">
+			A ball of [member radius], hollowed out below [member inner_radius].
+		</constant>
+		<constant name="SHAPE_BOX" value="2" enum="Shape">
+			A box with the half sizes [member extents].
+		</constant>
+		<constant name="SHAPE_RING" value="3" enum="Shape">
+			A circle, or a flat ring between [member inner_radius] and [member radius], in the XZ plane.
+		</constant>
+		<constant name="SHAPE_CONE" value="4" enum="Shape">
+			A frustum that opens along +Y from a base disc of [member radius], [member height] long and widening by [member angle_degrees].
+		</constant>
+	</constants>
+</class>

@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="VFXBlockSize" inherits="VFXBlock" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		An Initialize block that gives a particle a random size.
+	</brief_description>
+	<description>
+		Sets the size of each particle to a random number between [member min] and [member max]. The size is a scale factor of the particle: it scales the drawn quad or mesh, whose own size is that of the output (a billboard quad is one metre wide). A size below [code]0.001[/code] counts as [code]0.001[/code]. The size takes one of the 24 floats of custom attributes of the emitter. Without this block the size is [code]1.0[/code].
+	</description>
+	<tutorials>
+	</tutorials>
+	<members>
+		<member name="max" type="float" setter="set_max" getter="get_max" default="1.0">
+			The largest size.
+		</member>
+		<member name="min" type="float" setter="set_min" getter="get_min" default="1.0">
+			The smallest size.
+		</member>
+	</members>
+</class>

@@ -1,0 +1,104 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="VFXInstance3D" inherits="Node3D" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		Plays a [VFXSystem] in a 3D scene.
+	</brief_description>
+	<description>
+		A [VFXInstance3D] plays a [VFXSystem]: it owns the effect's timeline, runs the emitters and applies the values of the system's parameters. It creates one internal [GPUParticles3D] node for each emitter of the system (internal children, which are neither shown in the Scene dock nor saved). Each node is processed by a [ShaderMaterial] of its own that uses the emitter's shared [Shader], so the parameter values belong to the instance. The nodes are rebuilt only when the emitter list of the system changes (and the node of an emitter that stays is kept); any other edit of the system updates them in place.
+		The instance follows edits of the system as they happen. The system compiles its shaders at the end of the frame in which it is loaded or changed, so an instance that plays a loaded system does not hitch on shader compilation; an instance that is given a system whose shaders are not compiled yet compiles them at once. An emitter that has never compiled (it has had errors since it was made or loaded) spawns nothing, so the renderer's default particles never show; it starts spawning when a recompile gives it a shader. A recompile of the system (see [signal VFXSystem.shaders_changed]) refreshes the materials and the parameter values the new shaders read.
+		[b]Parameters.[/b] For every parameter of the system the instance has a property [code]parameters/&lt;name&gt;[/code], shown in the Inspector whether it is overridden or not. The value is stored in the scene only when it differs from the system's default, and the Inspector can revert it to the default. Setting a parameter to the default value clears the override, so a later change of the default shows. Use [method set_parameter], [method get_parameter] and [method clear_parameter] from scripts. Changing a value writes the shader uniform directly; nothing is recompiled. An override is dropped, not carried over, when its parameter is renamed or removed, or when a retype makes its value unfit.
+		[b]Timeline.[/b] The effect's time advances by the frame time times [member speed_scale]. [method play] starts the timeline at time [code]0.0[/code]. Emitters are active in their own windows, see [member VFXEmitter.start_delay] and [member VFXEmitter.duration]; a [constant VFXEmitter.SPAWN_BURST] emitter injects the particles of its bursts when their time passes, and a [constant VFXEmitter.SPAWN_RATE] emitter emits continuously while its window is open. At most [member VFXEmitter.capacity] particles of an emitter are injected per time step. Event emitters are wired as the sub-emitter of their source, and only when the link is valid.
+		If [member VFXSystem.duration] is above [code]0.0[/code], emission ends at the end of the duration, or the timeline wraps around if [member VFXSystem.loop] is [code]true[/code]. A step longer than a whole cycle fires each burst once. Without a duration the effect ends when no enabled emitter has anything left to emit: for example, an effect with only a burst emitter finishes after its particles die.
+		When emission ends, the particles that are alive still need time to finish. The effect then waits for the tail, [method VFXSystem.get_tail_time], and emits [signal finished]. [method is_playing] is [code]false[/code] during the tail. While nothing is scheduled (an effect without a duration whose emitters are all steady, or one that has finished), the instance switches its processing off and [method get_time] stops advancing.
+		[b]Engine limits.[/b] An emitter has one spawn mode, one event target and 24 floats of custom attributes (the particle size uses one); see [VFXSystem] and [VFXEmitter].
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="advance">
+			<return type="void" />
+			<param index="0" name="delta" type="float" />
+			<description>
+				Moves the timeline on by [param delta] seconds times [member speed_scale]. A negative step counts as [code]0.0[/code]. The instance calls this itself every frame while the timeline has something ahead; it is public so that an effect can be stepped by hand, for example in a test. Burst particles are injected at once; the particles themselves are simulated by the renderer.
+			</description>
+		</method>
+		<method name="clear_parameter">
+			<return type="void" />
+			<param index="0" name="name" type="StringName" />
+			<description>
+				Removes the override of the parameter [param name], so the instance uses the system's default again. Does nothing if the parameter is not overridden.
+			</description>
+		</method>
+		<method name="get_parameter" qualifiers="const">
+			<return type="Variant" />
+			<param index="0" name="name" type="StringName" />
+			<description>
+				Returns the value of the parameter [param name]: the override if there is one, else the system's default. Returns [code]null[/code] for a parameter the system does not have, and, without a system, the override if it is set.
+			</description>
+		</method>
+		<method name="get_time" qualifiers="const">
+			<return type="float" />
+			<description>
+				Returns the effect's time in the current cycle, in seconds. It is [code]0.0[/code] after [method play] and wraps around to [code]0.0[/code] in a looping effect. It stops advancing when the instance has nothing scheduled and switches off its processing.
+			</description>
+		</method>
+		<method name="is_playing" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Returns [code]true[/code] from [method play] until [method stop], the end of a non-looping duration, or (in a system of duration [code]0.0[/code]) the moment no emitter has anything left to emit. It is [code]false[/code] during the tail, in which the last particles finish.
+			</description>
+		</method>
+		<method name="play">
+			<return type="void" />
+			<description>
+				Starts the timeline from time [code]0.0[/code] if the instance is not playing. Does nothing while it is playing. Particles that are still alive from an earlier run are kept. A [signal finished] that was pending from the earlier run is dropped; this run ends with its own.
+			</description>
+		</method>
+		<method name="restart">
+			<return type="void" />
+			<description>
+				Clears all particles, reseeds the random numbers (unless [member seed] is not [code]0[/code]) and starts the timeline from time [code]0.0[/code].
+			</description>
+		</method>
+		<method name="set_parameter">
+			<return type="void" />
+			<param index="0" name="name" type="StringName" />
+			<param index="1" name="value" type="Variant" />
+			<description>
+				Sets the value of the parameter [param name] on this instance. The value is converted to the parameter's type (for example an [int] to a [float]); an unknown name, or a value that cannot be converted, is an error. Setting the system's default value removes the override. A value for a curve or gradient parameter must be a [Curve] or a [Gradient].
+				Without a [member system] the value is kept until one is assigned, which then drops it if it does not fit.
+			</description>
+		</method>
+		<method name="stop">
+			<return type="void" />
+			<param index="0" name="kill_particles" type="bool" default="false" />
+			<description>
+				Ends emission. The particles that are alive keep going, and [signal finished] is emitted once they are dead, after the tail ([method VFXSystem.get_tail_time]). With [param kill_particles] [code]true[/code] the particles are cleared and [signal finished] is emitted at once, if the effect was playing or waiting for its tail.
+			</description>
+		</method>
+	</methods>
+	<members>
+		<member name="autoplay" type="bool" setter="set_autoplay" getter="is_autoplay" default="true">
+			If [code]true[/code], the instance calls [method play] when it is ready. In the editor it never plays by itself; the VFX editor previews it.
+		</member>
+		<member name="seed" type="int" setter="set_seed" getter="get_seed" default="0">
+			The seed of the random numbers of the particles. [code]0[/code] gives a new random seed every time the particles restart. Any other value is a fixed seed: each emitter uses its own seed derived from this value and the emitter's index in [member VFXSystem.emitters], so two similar emitters do not draw the same particles, and reordering the emitters changes the particles.
+		</member>
+		<member name="speed_scale" type="float" setter="set_speed_scale" getter="get_speed_scale" default="1.0">
+			The speed of the effect. The timeline and the simulation of the particles run at this multiple of the normal speed, [code]1.0[/code] being normal. [code]0.0[/code] pauses the timeline and the simulation.
+		</member>
+		<member name="system" type="VFXSystem" setter="set_system" getter="get_system">
+			The effect that is played. Assigning a system creates the internal nodes for its emitters; if the instance is playing, the new effect starts from its beginning.
+		</member>
+		<member name="visibility_aabb" type="AABB" setter="set_visibility_aabb" getter="get_visibility_aabb" default="AABB(-4, -4, -4, 8, 8, 8)">
+			The box, in the local space of the instance, that must be on screen for the particles to be drawn. It is applied to every emitter. Make it large enough to hold the whole effect, as the particle shaders can move particles anywhere.
+		</member>
+	</members>
+	<signals>
+		<signal name="finished">
+			<description>
+				Emitted when the effect is over: emission has ended (after [method stop], or at the end of a non-looping effect) and the tail has passed, so no particle is alive. Also emitted at once by [code]stop(true)[/code] of an effect that was playing or in its tail. A looping effect, and an effect with an endless [constant VFXEmitter.SPAWN_RATE] emitter, does not emit it until it is stopped.
+			</description>
+		</signal>
+	</signals>
+</class>

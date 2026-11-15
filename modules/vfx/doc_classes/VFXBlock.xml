@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="VFXBlock" inherits="Resource" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		Abstract base class of the blocks of a [VFXEmitter]'s Initialize and Update stages.
+	</brief_description>
+	<description>
+		A block is one step of an emitter's particle code. A [VFXBlock] cannot be created itself; its subclasses are the built-in blocks. Blocks are listed in [member VFXEmitter.init_blocks] and [member VFXEmitter.update_blocks]. They run in list order, each in a scope of its own. A block that is not [member enabled] generates no code and its bindings are ignored.
+		A block supports one or both of two stages (see [enum Stage]). Initialize blocks run once for each particle when it spawns; Update blocks run every frame for each live particle, before the emitter's own ageing and death code. [method VFXEmitter.add_block] refuses a block in a stage it does not support.
+		[b]Initialize blocks:[/b] [VFXBlockPositionShape], [VFXBlockVelocity], [VFXBlockLifetime], [VFXBlockSize], [VFXBlockColor] and [VFXBlockRotation].
+		[b]Update blocks:[/b] [VFXBlockForce], [VFXBlockDrag], [VFXBlockTurbulence], [VFXBlockAttract], [VFXBlockColorOverLife], [VFXBlockSizeOverLife], [VFXBlockAngularVelocity], [VFXBlockOrientAlongVelocity] and [VFXBlockCollide].
+		[b]Both stages:[/b] [VFXBlockSetAttribute] and [VFXBlockCustomCode].
+		[b]Bindings.[/b] A property of a block can be bound to a parameter of the [VFXSystem] by name instead of holding a constant, see [method bind_property]. The type of the parameter must match the property exactly: a float property takes a [constant VFXSystem.PARAM_FLOAT] parameter, an integer property a [constant VFXSystem.PARAM_INT] one, [Vector3] properties a [constant VFXSystem.PARAM_VECTOR3] one, [Color] properties a [constant VFXSystem.PARAM_COLOR] one, [Gradient] properties a [constant VFXSystem.PARAM_GRADIENT] one and [Curve] properties a [constant VFXSystem.PARAM_CURVE] one. A mismatch is an error reported by [method VFXSystem.get_emitter_errors], and the emitter keeps its last good shader. Binding to a parameter that does not exist is reported as [code]Missing parameter: name.[/code]. A bound property can be changed per instance with [method VFXInstance3D.set_parameter]. When the parameter is renamed through [method VFXSystem.rename_parameter], the bindings follow it.
+		[b]Units.[/b] Every property that is an angle is in degrees unless its name says otherwise; the unit of the other properties (seconds, metres, metres per second) is given in their description. Positions, directions and the target of [VFXBlockAttract] are in emitter space (see [VFXEmitter]).
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="bind_property">
+			<return type="void" />
+			<param index="0" name="property" type="StringName" />
+			<param index="1" name="parameter" type="StringName" />
+			<description>
+				Binds the property [param property] to the parameter [param parameter] of the [VFXSystem] the block is used in. A binding that already exists for the property is replaced and keeps its place. Neither name can be empty. The names are not checked here: an unknown property is reported by [method VFXSystem.get_emitter_errors] as [code]Unknown property[/code], and an unknown parameter as [code]Missing parameter: name.[/code].
+			</description>
+		</method>
+		<method name="get_binding" qualifiers="const">
+			<return type="StringName" />
+			<param index="0" name="property" type="StringName" />
+			<description>
+				Returns the name of the parameter [param property] is bound to, or an empty [StringName] if it is not bound.
+			</description>
+		</method>
+		<method name="get_block_name" qualifiers="const">
+			<return type="String" />
+			<description>
+				Returns the name of the block as the editor shows it and as errors name it, for example [code]"Position Shape"[/code] or [code]"Color Over Life"[/code].
+			</description>
+		</method>
+		<method name="unbind_property">
+			<return type="void" />
+			<param index="0" name="property" type="StringName" />
+			<description>
+				Removes the binding of [param property], if there is one. The property uses its own constant again.
+			</description>
+		</method>
+	</methods>
+	<members>
+		<member name="bindings" type="Dictionary" setter="set_bindings" getter="get_bindings" default="{}">
+			The bindings of the block as a dictionary from property names to parameter names (both [StringName]s), in the order the bindings were made. This is the saved form of the bindings and is not shown in the Inspector; use [method bind_property] and [method unbind_property]. An entry that is not a pair of non-empty names is skipped with an error.
+		</member>
+		<member name="enabled" type="bool" setter="set_enabled" getter="is_enabled" default="true">
+			If [code]false[/code], the block generates no code, as if it were not in the list. Its bindings are not checked either.
+		</member>
+	</members>
+	<constants>
+		<constant name="STAGE_INIT" value="1" enum="Stage">
+			The Initialize stage: the block's code runs once for each particle, when it spawns. Its value is [code]1[/code].
+		</constant>
+		<constant name="STAGE_UPDATE" value="2" enum="Stage">
+			The Update stage: the block's code runs for each live particle every frame, in the order of the emitter's list. Its value is [code]2[/code]; the stages are bit flags, but a block is always added to one stage at a time.
+		</constant>
+	</constants>
+</class>

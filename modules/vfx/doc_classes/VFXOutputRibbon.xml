@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="VFXOutputRibbon" inherits="VFXOutput" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		An output that draws each particle as a ribbon along its recent path.
+	</brief_description>
+	<description>
+		Draws each particle as a ribbon that follows its recent path, using a [RibbonTrailMesh] and the particle trails of the engine. The ribbon is [member width] wide and as long as the particle travelled in the last [member trail_lifetime] seconds.
+		The material needs particle trails enabled. A [BaseMaterial3D] gets that flag set when it is assigned to [member material]. A [ShaderMaterial] has to do the trail transform in its own [code]vertex()[/code] function (see the particle trail section of the shader of [BaseMaterial3D]); the output cannot do it for the shader. Without a material, a default unshaded material that shows the particle colour is used.
+	</description>
+	<tutorials>
+	</tutorials>
+	<members>
+		<member name="material" type="Material" setter="set_material" getter="get_material">
+			The material of the ribbons, a [BaseMaterial3D] or a [ShaderMaterial]. If it is [code]null[/code] a default unshaded material that shows the particle colour is used. See the class description for what a material needs.
+		</member>
+		<member name="sections" type="int" setter="set_sections" getter="get_sections" default="8">
+			The number of segments of the ribbon along its length. More sections follow a curving path more closely and cost more vertices. The value is clamped to [code][lb]2, 128[rb][/code].
+		</member>
+		<member name="trail_lifetime" type="float" setter="set_trail_lifetime" getter="get_trail_lifetime" default="0.5">
+			The length of the trail, in seconds: the time the ribbon takes to follow the particle. The smallest value is [code]0.01[/code].
+		</member>
+		<member name="width" type="float" setter="set_width" getter="get_width" default="0.2">
+			The width of the ribbon, in metres. The smallest value is [code]0.001[/code].
+		</member>
+	</members>
+</class>

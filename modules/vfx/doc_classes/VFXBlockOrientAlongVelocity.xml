@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="VFXBlockOrientAlongVelocity" inherits="VFXBlock" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		An Update block that turns particles so that they point along their velocity.
+	</brief_description>
+	<description>
+		Turns each particle so that its +Y axis points along its velocity, like the engine's [i]align Y to velocity[/i]. The roll of the previous frame is kept, so the turn is continuous. A particle that is at rest (a speed below [code]0.001[/code] metres per second) keeps its orientation.
+		The block changes the particle's basis, so it is visible on [VFXOutputMesh] outputs. A billboard faces the camera whatever its basis is, so the block has no use there. The size of the particle is applied after the block.
+	</description>
+	<tutorials>
+	</tutorials>
+</class>

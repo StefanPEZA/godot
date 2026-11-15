@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="VFXBlockColor" inherits="VFXBlock" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		An Initialize block that sets the colour of a particle, from a constant or a random sample of a gradient.
+	</brief_description>
+	<description>
+		Sets the colour of each particle: [member color], or a random sample of [member gradient] if a gradient is set (or the property is bound to a parameter), in which case [member color] is not used. Constant colours and gradient samples are converted from sRGB to linear, like the colours in the Inspector. Gradients hold low dynamic range colours.
+		The colour is later multiplied by [VFXBlockColorOverLife], and it is what the output draws the particle with (see [VFXOutputBillboard]).
+	</description>
+	<tutorials>
+	</tutorials>
+	<members>
+		<member name="color" type="Color" setter="set_color" getter="get_color" default="Color(1, 1, 1, 1)">
+			The colour of the particles, if [member gradient] is not used. Its alpha is the opacity of the particle.
+		</member>
+		<member name="gradient" type="Gradient" setter="set_gradient" getter="get_gradient">
+			If set, each particle gets the colour at a random position of this gradient instead of [member color]. A change of the gradient updates the effect.
+		</member>
+	</members>
+</class>

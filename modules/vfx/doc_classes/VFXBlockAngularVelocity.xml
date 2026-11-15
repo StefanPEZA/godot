@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="VFXBlockAngularVelocity" inherits="VFXBlock" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		An Update block that turns particles with their angular velocity.
+	</brief_description>
+	<description>
+		Adds the float attribute [code]angular_velocity[/code] (radians per second), times the frame time, to the angle of the particle every frame. The attribute is set by [VFXBlockRotation] or by a [VFXBlockSetAttribute] block named [code]angular_velocity[/code] of the type [constant VFXBlockSetAttribute.TYPE_FLOAT]; it is [code]0.0[/code] otherwise. The angle ([code]CUSTOM.x[/code], in radians) turns billboards; mesh outputs do not use it unless their own shader reads it.
+	</description>
+	<tutorials>
+	</tutorials>
+</class>

@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="VFXOutputBillboard" inherits="VFXOutput" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		An output that draws each particle as a camera-facing quad, with an optional flipbook.
+	</brief_description>
+	<description>
+		Draws each particle as a quad that faces the camera, with an optional texture and flipbook. The output builds and owns its quad (one metre wide before the particle's size is applied) and a [StandardMaterial3D], and updates them when a property changes.
+		The particle colour is linear and multiplies the albedo. The angle of the particle ([code]CUSTOM.x[/code], in radians) turns the quad, and its size scales it. The flipbook phase is written to the [code]anim[/code] attribute ([code]CUSTOM.z[/code]); see [member flipbook_fps].
+		An unshaded billboard (the default) multiplies its albedo by [member emission_multiplier]. A lit billboard has a white albedo tinted by the particle colour, and gets its light output as emission: white times the texture times [member emission_multiplier]. That emission is not tinted by the particle colour.
+	</description>
+	<tutorials>
+	</tutorials>
+	<members>
+		<member name="blend_mode" type="int" setter="set_blend_mode" getter="get_blend_mode" enum="BaseMaterial3D.BlendMode" default="0">
+			How the particles are blended with what is behind them, a [enum BaseMaterial3D.BlendMode]. [constant BaseMaterial3D.BLEND_MODE_ADD] suits fire and sparks.
+		</member>
+		<member name="emission_multiplier" type="float" setter="set_emission_multiplier" getter="get_emission_multiplier" default="1.0">
+			A brightness multiplier, [code]1.0[/code] for normal brightness. Values above [code]1.0[/code] are brighter than white, which glow and bloom can use. Negative values are clamped to [code]0.0[/code].
+		</member>
+		<member name="flipbook_fps" type="float" setter="set_flipbook_fps" getter="get_flipbook_fps" default="0.0">
+			The speed of the flipbook, in frames per second. [code]0.0[/code] stretches the whole flipbook over the particle's life. Otherwise the frame is the seconds the particle has lived times [member flipbook_fps]: the flipbook wraps around if [member flipbook_loop] is [code]true[/code], and stays on the last frame if not. It only matters with more than one frame ([member h_frames] times [member v_frames]).
+		</member>
+		<member name="flipbook_loop" type="bool" setter="set_flipbook_loop" getter="is_flipbook_loop" default="false">
+			If [code]true[/code], a flipbook with a [member flipbook_fps] above [code]0.0[/code] starts again after its last frame. If [code]false[/code] it stays on the last frame.
+		</member>
+		<member name="h_frames" type="int" setter="set_h_frames" getter="get_h_frames" default="1">
+			The number of columns of the flipbook texture. The value is clamped to [code][lb]1, 128[rb][/code].
+		</member>
+		<member name="soft_particle_distance" type="float" setter="set_soft_particle_distance" getter="get_soft_particle_distance" default="0.0">
+			The distance in metres over which the particle fades out where it meets other geometry, so it does not cut a hard line into it. [code]0.0[/code] turns soft particles off. It uses the proximity fade of the material.
+		</member>
+		<member name="texture" type="Texture2D" setter="set_texture" getter="get_texture">
+			The texture of the quad. It is a single image, or a flipbook sheet of [member h_frames] by [member v_frames] frames. Without a texture the quad is a plain square of the particle's colour.
+		</member>
+		<member name="unshaded" type="bool" setter="set_unshaded" getter="is_unshaded" default="true">
+			If [code]true[/code] (the default), the particles are not lit, and show the particle colour times the texture times [member emission_multiplier]. If [code]false[/code] they are lit by the scene's lights and emit [member emission_multiplier] times the texture.
+		</member>
+		<member name="v_frames" type="int" setter="set_v_frames" getter="get_v_frames" default="1">
+			The number of rows of the flipbook texture. The value is clamped to [code][lb]1, 128[rb][/code].
+		</member>
+	</members>
+</class>

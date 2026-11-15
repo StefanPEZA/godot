@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="VFXBlockForce" inherits="VFXBlock" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		An Update block that accelerates particles with a constant force.
+	</brief_description>
+	<description>
+		Adds [member force] times the frame time to the velocity of each particle every frame. The result does not depend on the frame rate. The default force is gravity. [GPUParticlesAttractor3D] nodes act on the particles in addition, whatever the blocks do.
+	</description>
+	<tutorials>
+	</tutorials>
+	<members>
+		<member name="force" type="Vector3" setter="set_force" getter="get_force" default="Vector3(0, -9.8, 0)">
+			The acceleration, in metres per second squared, in the particle's space: world space for an emitter with [member VFXEmitter.local_coords] [code]false[/code], the local space of the [VFXInstance3D] for [code]true[/code]. Unlike positions and directions in Initialize blocks it is not rotated by the instance's transform when the particles are simulated in world space.
+		</member>
+	</members>
+</class>

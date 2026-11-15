@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="VFXBlockTurbulence" inherits="VFXBlock" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		An Update block that pushes particles with a smooth noise field.
+	</brief_description>
+	<description>
+		Accelerates each particle by a smooth noise field. The field is three samples of value noise, one per axis, read at the particle's position times [member frequency] and drifting with time at [member scroll_speed]. Each frame the noise times [member strength] times the frame time is added to the velocity. Nearby particles get similar pushes, which gives the swirling motion of smoke and fire.
+		The field is a function of position and time, not of random numbers.
+	</description>
+	<tutorials>
+	</tutorials>
+	<members>
+		<member name="frequency" type="float" setter="set_frequency" getter="get_frequency" default="1.0">
+			The scale of the noise: the noise is read at the position times this value. A higher frequency gives smaller swirls. The unit is [code]1/m[/code].
+		</member>
+		<member name="scroll_speed" type="float" setter="set_scroll_speed" getter="get_scroll_speed" default="0.5">
+			How fast the noise field drifts, in noise units per second, so the pattern is not static. [code]0.0[/code] gives a static field.
+		</member>
+		<member name="strength" type="float" setter="set_strength" getter="get_strength" default="1.0">
+			The size of the acceleration, in metres per second squared.
+		</member>
+	</members>
+</class>

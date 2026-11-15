@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="VFXBlockAttract" inherits="VFXBlock" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		An Update block that pulls particles towards a point.
+	</brief_description>
+	<description>
+		Accelerates each particle towards [member target] with an acceleration of [member strength]. The pull has the same strength at any distance and fades out over the last [code]0.0001[/code] metres, so a particle does not jitter around the target. A negative strength pushes the particles away.
+		If [member kill_radius] is above [code]0.0[/code], particles that come closer than it to the target are deactivated. That is not a natural death: no on-death event fires for such a particle.
+	</description>
+	<tutorials>
+	</tutorials>
+	<members>
+		<member name="kill_radius" type="float" setter="set_kill_radius" getter="get_kill_radius" default="0.0">
+			Particles closer than this distance to [member target], in metres, are removed. [code]0.0[/code] removes nothing.
+		</member>
+		<member name="strength" type="float" setter="set_strength" getter="get_strength" default="1.0">
+			The acceleration towards the target, in metres per second squared.
+		</member>
+		<member name="target" type="Vector3" setter="set_target" getter="get_target" default="Vector3(0, 0, 0)">
+			The point the particles are pulled to, in emitter space, in metres.
+		</member>
+	</members>
+</class>

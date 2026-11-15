@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="VFXBlockColorOverLife" inherits="VFXBlock" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		An Update block that changes the colour of a particle over its life with a gradient.
+	</brief_description>
+	<description>
+		Multiplies the colour a particle had after its Initialize blocks by [member gradient] sampled at the particle's age, a fraction from [code]0.0[/code] at birth to [code]1.0[/code] at the end of its life. The gradient is converted from sRGB to linear, like [VFXBlockColor]; it holds low dynamic range colours.
+		Without a gradient (and without a binding for it) the block does nothing.
+	</description>
+	<tutorials>
+	</tutorials>
+	<members>
+		<member name="gradient" type="Gradient" setter="set_gradient" getter="get_gradient">
+			The colour multiplier along the particle's life. A change of the gradient updates the effect.
+		</member>
+	</members>
+</class>

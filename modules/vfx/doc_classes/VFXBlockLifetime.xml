@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="VFXBlockLifetime" inherits="VFXBlock" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		An Initialize block that gives a particle a random lifetime.
+	</brief_description>
+	<description>
+		Sets the lifetime of each particle to a random number of seconds between [member min] and [member max]. The age of the particle, as a fraction of this lifetime, is what the over-life blocks and the flipbook use, and the particle dies when it reaches the end of it.
+		The block can only shorten the life of a particle: the result is never longer than [member VFXEmitter.lifetime] of the emitter, which is when the engine recycles the particle, and never shorter than [code]0.01[/code] seconds.
+	</description>
+	<tutorials>
+	</tutorials>
+	<members>
+		<member name="max" type="float" setter="set_max" getter="get_max" default="1.0">
+			The longest lifetime, in seconds.
+		</member>
+		<member name="min" type="float" setter="set_min" getter="get_min" default="1.0">
+			The shortest lifetime, in seconds.
+		</member>
+	</members>
+</class>

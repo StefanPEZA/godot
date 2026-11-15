@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="VFXOutputMesh" inherits="VFXOutput" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		An output that draws each particle as an instance of a mesh.
+	</brief_description>
+	<description>
+		Draws each particle as an instance of [member mesh] with [member material]. The particle's transform places, orients and scales the mesh, so blocks such as [VFXBlockOrientAlongVelocity] are visible. The material is the material override of the draw pass: it replaces the materials of the mesh. A [BaseMaterial3D] needs to take the albedo from the vertex colour to show the particle colour; a [ShaderMaterial] reads it as [code]COLOR[/code].
+	</description>
+	<tutorials>
+	</tutorials>
+	<members>
+		<member name="material" type="Material" setter="set_material" getter="get_material">
+			The material the particles are drawn with, a [BaseMaterial3D] or a [ShaderMaterial]. If it is [code]null[/code] the mesh is drawn with its own materials.
+		</member>
+		<member name="mesh" type="Mesh" setter="set_mesh" getter="get_mesh">
+			The mesh drawn for each particle. Without a mesh nothing is drawn.
+		</member>
+	</members>
+</class>

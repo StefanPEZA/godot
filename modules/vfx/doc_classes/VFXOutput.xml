@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="VFXOutput" inherits="Resource" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		Abstract base class of the outputs that draw the particles of a [VFXEmitter].
+	</brief_description>
+	<description>
+		An output decides how the particles of an emitter are drawn. A [VFXOutput] cannot be created itself; use [VFXOutputBillboard], [VFXOutputMesh] or [VFXOutputRibbon]. The output of an emitter is its [member VFXEmitter.output]. A change of an output property updates the effect.
+		The draw shader sees only the colour of the particle and the four [code]CUSTOM[/code] floats, see [VFXSystem]. The mesh and the material of an output are cached and updated in place when a property changes, so the draw pass of a playing instance keeps working.
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="get_draw_material" qualifiers="const">
+			<return type="Material" />
+			<description>
+				Returns the material the particles are drawn with: the material override of the draw pass. It can be [code]null[/code], for example if a [VFXOutputMesh] has no material.
+			</description>
+		</method>
+		<method name="get_draw_mesh" qualifiers="const">
+			<return type="Mesh" />
+			<description>
+				Returns the mesh the particles are drawn with, the first draw pass of the particle node. It can be [code]null[/code], for example if a [VFXOutputMesh] has no mesh.
+			</description>
+		</method>
+		<method name="get_trail_lifetime" qualifiers="const">
+			<return type="float" />
+			<description>
+				Returns the length of the particle trail, in seconds, if [method uses_trails] is [code]true[/code]; [code]0.0[/code] for outputs without trails.
+			</description>
+		</method>
+		<method name="uses_trails" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Returns [code]true[/code] if the particles are drawn as trails (the particle node has trails enabled), as with [VFXOutputRibbon].
+			</description>
+		</method>
+	</methods>
+</class>

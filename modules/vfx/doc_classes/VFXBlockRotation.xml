@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="VFXBlockRotation" inherits="VFXBlock" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		An Initialize block that sets a random start angle and angular velocity.
+	</brief_description>
+	<description>
+		Gives each particle a random start angle and a random angular velocity, both in degrees (the velocity in degrees per second). The angle is stored in radians in the particle's [code]angle[/code] attribute ([code]CUSTOM.x[/code]), which a billboard output uses to turn the particle; mesh outputs do not use it unless their own shader reads [code]CUSTOM.x[/code].
+		The block declares the float attribute [code]angular_velocity[/code] (radians per second). It only has an effect on the angle while a [VFXBlockAngularVelocity] Update block integrates it.
+	</description>
+	<tutorials>
+	</tutorials>
+	<members>
+		<member name="angle_max_degrees" type="float" setter="set_angle_max_degrees" getter="get_angle_max_degrees" default="0.0">
+			The largest start angle, in degrees.
+		</member>
+		<member name="angle_min_degrees" type="float" setter="set_angle_min_degrees" getter="get_angle_min_degrees" default="0.0">
+			The smallest start angle, in degrees.
+		</member>
+		<member name="angular_velocity_max_degrees" type="float" setter="set_angular_velocity_max_degrees" getter="get_angular_velocity_max_degrees" default="0.0">
+			The largest angular velocity, in degrees per second.
+		</member>
+		<member name="angular_velocity_min_degrees" type="float" setter="set_angular_velocity_min_degrees" getter="get_angular_velocity_min_degrees" default="0.0">
+			The smallest angular velocity, in degrees per second.
+		</member>
+	</members>
+</class>
