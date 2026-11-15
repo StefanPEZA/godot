@@ -44,7 +44,7 @@
 			<param index="0" name="from" type="float" default="-1.0" />
 			<description>
 				Starts or resumes playback and emits [signal started] if the player was not already playing. Fails with an error if there is no [member sequence].
-				With the default [param from] of [code]-1.0[/code], playback resumes from [member current_time], or from [code]0.0[/code] if that is the end of the sequence. Any other value starts playback at that time, clamped to the sequence's length; this is applied as a seek, so the events before it are not emitted.
+				With a negative [param from] (the default is [code]-1.0[/code]), playback resumes from [member current_time], or from [code]0.0[/code] if that is the end of the sequence. A [param from] of [code]0.0[/code] or more starts playback at that time, clamped to the sequence's length; this is applied as a seek, so the events before it are not emitted, and neither is a key at exactly [param from] (except at [code]0.0[/code], see below).
 				Events at exactly time [code]0.0[/code] are emitted when playback starts at the beginning: on a stopped or never played player, from the end, or with [code]play(0.0)[/code]. They are not emitted again when resuming after a pause at [code]0.0[/code].
 				While playing, the source [AnimationMixer]s used by the sequence are deactivated; they are restored when playback ends.
 			</description>
@@ -54,7 +54,7 @@
 			<param index="0" name="time" type="float" />
 			<param index="1" name="fire_events" type="bool" default="false" />
 			<description>
-				Moves the clock to [param time] seconds, clamped to [code][lb]0, length[rb][/code], and applies the sequence at that time. It does not change whether the player is playing. Audio does not start from a seek.
+				Moves the clock to [param time] seconds, clamped to [code][lb]0, length[rb][/code], and applies the sequence at that time. It does not change whether the player is playing. Audio starts only while the player is playing: in a running game, seeking while playing starts or re-seeks the audio streams at the new position, while in the editor a seek never starts audio, so scrubbing is silent.
 				Events do not fire on a seek unless [param fire_events] is [code]true[/code]. With [param fire_events], a forward seek emits the events in the range [code](current_time, time[rb][/code], including those of nested sequences. A backward seek never fires events, whatever [param fire_events] is. Events are never fired in the editor.
 			</description>
 		</method>

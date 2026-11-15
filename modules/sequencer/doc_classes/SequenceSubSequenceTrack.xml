@@ -5,7 +5,7 @@
 	</brief_description>
 	<description>
 		A track of [SequenceSubSequenceClip]s, each of which plays another [Sequence] inside this one. Clips of this track must not overlap.
-		A nested sequence is evaluated with the same [member SequencePlayer.root_node] as its parent, so its [NodePath]s resolve against the same node. Nesting is evaluated down to a depth of 8, and a [Sequence] that contains itself through its sub-sequence clips cannot be assigned to a [SequencePlayer].
+		A nested sequence is evaluated with the same [member SequencePlayer.root_node] as its parent, so its [NodePath]s resolve against the same node. At most 8 levels of sequences are evaluated, counting the player's own sequence as the first; deeper nested sequences are ignored. A [Sequence] that contains itself through its sub-sequence clips cannot be assigned to a [SequencePlayer].
 	</description>
 	<tutorials>
 	</tutorials>
