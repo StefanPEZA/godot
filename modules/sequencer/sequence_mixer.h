@@ -43,7 +43,7 @@
 // Blending is deterministic (as AnimationTree), so every cached track is written on
 // apply(). Mirroring only the used animations keeps tracks the sequence does not drive
 // untouched; a source RESET is mirrored filtered down to the driven tracks for the same
-// reason.
+// reason. `reset_on_save` is off: the editor's save pass must not apply that RESET.
 class SequenceMixer : public AnimationMixer {
 	GDCLASS(SequenceMixer, AnimationMixer);
 

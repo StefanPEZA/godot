@@ -293,4 +293,8 @@ SequenceMixer::SequenceMixer() {
 	// Blend toward the default value (rest pose or RESET) when the total weight on a track
 	// is below 1, as AnimationTree does; a lone clip can then blend in and out.
 	deterministic = true;
+	// The editor's reset-on-save pass walks internal children too. This mixer must stay out of
+	// it: applying its filtered RESET would snap the scene and could save values the source
+	// opted out of (its own `reset_on_save`). The editor preview restores values itself.
+	set_reset_on_save_enabled(false);
 }

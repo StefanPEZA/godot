@@ -2166,4 +2166,39 @@ TEST_CASE("[SceneTree][Sequencer] A Camera3D cut is undone, including when no ca
 }
 #endif // _3D_DISABLED
 
+TEST_CASE("[SceneTree][Sequencer] Internal mixers take no part in reset on save") {
+	SequenceMixer *mixer = memnew(SequenceMixer);
+	CHECK_FALSE(mixer->is_reset_on_save_enabled());
+	memdelete(mixer);
+
+	// The editor's save pass walks internal children too: a bound mixer holding a filtered RESET
+	// must stay out of it.
+	Window *root = SceneTree::get_singleton()->get_root();
+	Node2D *target = memnew(Node2D);
+	target->set_name("target");
+	root->add_child(target);
+	Ref<AnimationLibrary> library = _make_x_library();
+	library->add_animation("RESET", _make_x_animation(10.0, 10.0));
+	AnimationPlayer *ap = _make_source("ap", library);
+	root->add_child(ap);
+	Ref<Sequence> sequence = _make_sequence(4.0);
+	sequence->add_track(_make_animation_track(NodePath("ap"), "a", 1.0, 1.0));
+	SequencePlayer *player = _make_player(sequence);
+	root->add_child(player);
+
+	player->ensure_bound();
+	player->seek(1.5);
+	LocalVector<ObjectID> mixers;
+	player->get_mixers(mixers);
+	REQUIRE(mixers.size() == 1);
+	SequenceMixer *bound = ObjectDB::get_instance<SequenceMixer>(mixers[0]);
+	REQUIRE(bound);
+	CHECK(bound->has_animation("RESET"));
+	CHECK_FALSE(bound->is_reset_on_save_enabled());
+
+	memdelete(player);
+	memdelete(ap);
+	memdelete(target);
+}
+
 } // namespace TestSequencer
