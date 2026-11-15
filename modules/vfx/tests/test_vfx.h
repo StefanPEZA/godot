@@ -40,6 +40,7 @@
 #include "../vfx_system.h"
 
 #include "core/config/engine.h"
+#include "core/io/dir_access.h"
 #include "core/io/file_access.h"
 #include "core/io/resource_loader.h"
 #include "core/io/resource_saver.h"
@@ -55,6 +56,18 @@
 #include "tests/signal_watcher.h"
 #include "tests/test_macros.h"
 #include "tests/test_utils.h"
+
+// The tests are built with DOCTEST_CONFIG_NO_EXCEPTIONS_BUT_WITH_ALL_ASSERTS (see
+// tests/test_macros.h): a failed REQUIRE is reported, but the test goes on and would then
+// dereference or index what it checked. This one also leaves the function. The condition is
+// evaluated twice, so it must have no side effects.
+#define VFX_REQUIRE(...) \
+	do { \
+		REQUIRE(__VA_ARGS__); \
+		if (!(__VA_ARGS__)) { \
+			return; \
+		} \
+	} while (false)
 
 namespace TestVFX {
 
@@ -248,7 +261,7 @@ TEST_CASE("[VFX] Burst list is sorted and range sums counts") {
 	CHECK(emitter->add_burst(2.0, 5) == 0);
 	CHECK(emitter->add_burst(1.0, 3) == 0);
 	CHECK(emitter->add_burst(3.0, 7) == 2);
-	REQUIRE(emitter->get_burst_count() == 3);
+	VFX_REQUIRE(emitter->get_burst_count() == 3);
 	CHECK(emitter->get_burst_time(0) == doctest::Approx(1.0));
 	CHECK(emitter->get_burst_time(1) == doctest::Approx(2.0));
 	CHECK(emitter->get_burst_time(2) == doctest::Approx(3.0));
@@ -276,7 +289,7 @@ TEST_CASE("[VFX] Burst list survives a copy") {
 	emitter->add_burst(2.0, 5);
 	emitter->add_burst(1.0, 3);
 	Ref<VFXEmitter> copy = emitter->duplicate(true);
-	REQUIRE(copy->get_burst_count() == 2);
+	VFX_REQUIRE(copy->get_burst_count() == 2);
 	CHECK(copy->get_burst_time(0) == doctest::Approx(1.0));
 	CHECK(copy->get_burst_amount(0) == 3);
 	CHECK(copy->get_burst_time(1) == doctest::Approx(2.0));
@@ -301,7 +314,7 @@ TEST_CASE("[VFX] Bursts are edited in the Inspector as a list") {
 
 	// The count is the Inspector's array: shown, not saved (`bursts` is the saved form).
 	PropertyInfo info;
-	REQUIRE(find_info("burst_count", info));
+	VFX_REQUIRE(find_info("burst_count", info));
 	CHECK(info.type == Variant::INT);
 	CHECK((info.usage & PROPERTY_USAGE_ARRAY));
 	CHECK((info.usage & PROPERTY_USAGE_EDITOR));
@@ -315,14 +328,14 @@ TEST_CASE("[VFX] Bursts are edited in the Inspector as a list") {
 	emitter->set("burst_count", 2);
 	SIGNAL_CHECK("property_list_changed", { {} });
 	SIGNAL_CHECK("changed", { {} });
-	REQUIRE(emitter->get_burst_count() == 2);
+	VFX_REQUIRE(emitter->get_burst_count() == 2);
 	CHECK(emitter->get("burst_count") == Variant(2));
 	CHECK(emitter->get("burst_0/time") == Variant(0.0));
 	CHECK(emitter->get("burst_0/count") == Variant(10));
-	REQUIRE(find_info("burst_1/time", info));
+	VFX_REQUIRE(find_info("burst_1/time", info));
 	CHECK(info.type == Variant::FLOAT);
 	CHECK(info.usage == PROPERTY_USAGE_EDITOR);
-	REQUIRE(find_info("burst_1/count", info));
+	VFX_REQUIRE(find_info("burst_1/count", info));
 	CHECK(info.type == Variant::INT);
 	CHECK(info.usage == PROPERTY_USAGE_EDITOR);
 	CHECK_FALSE(find_info("burst_2/time", info));
@@ -377,10 +390,10 @@ TEST_CASE("[VFX] Bursts are edited in the Inspector as a list") {
 	undo_redo.add_undo_property(emitter.ptr(), "burst_1/time", 1.0);
 	undo_redo.add_undo_property(emitter.ptr(), "burst_1/count", 3);
 	undo_redo.commit_action();
-	REQUIRE(emitter->get_burst_count() == 1);
+	VFX_REQUIRE(emitter->get_burst_count() == 1);
 	CHECK(emitter->get_burst_amount(0) == 3);
 	undo_redo.undo();
-	REQUIRE(emitter->get_burst_count() == 2);
+	VFX_REQUIRE(emitter->get_burst_count() == 2);
 	CHECK(emitter->get("burst_0/count") == Variant(5));
 	CHECK(emitter->get("burst_1/count") == Variant(3));
 	SIGNAL_CHECK("property_list_changed", emissions(2));
@@ -391,25 +404,27 @@ TEST_CASE("[VFX] Bursts are edited in the Inspector as a list") {
 	emitter->remove_burst(0);
 	SIGNAL_CHECK("property_list_changed", emissions(2));
 	SIGNAL_UNWATCH(emitter.ptr(), "property_list_changed");
-	REQUIRE(emitter->get_burst_count() == 2);
+	VFX_REQUIRE(emitter->get_burst_count() == 2);
 	CHECK(emitter->get_burst_time(0) == doctest::Approx(1.5));
 	CHECK(emitter->get_burst_time(1) == doctest::Approx(2.0));
 
 	// Saved as `bursts` only, in list order, and loaded back the same.
 	const Array saved = emitter->get_bursts();
-	REQUIRE(saved.size() == 2);
+	VFX_REQUIRE(saved.size() == 2);
 	CHECK(Dictionary(saved[0])["time"] == Variant(2.0));
 	CHECK(Dictionary(saved[1])["time"] == Variant(1.5));
 	const String path = TestUtils::get_temp_path("vfx_bursts.tres");
-	REQUIRE(ResourceSaver::save(emitter, path) == OK);
+	const Error save_error = ResourceSaver::save(emitter, path);
+	VFX_REQUIRE(save_error == OK);
 	const String text = FileAccess::get_file_as_string(path);
 	CHECK(text.contains("bursts = ["));
 	CHECK_FALSE(text.contains("burst_count"));
 	CHECK_FALSE(text.contains("burst_0"));
 	Ref<VFXEmitter> loaded = ResourceLoader::load(path, "", ResourceFormatLoader::CACHE_MODE_IGNORE);
-	REQUIRE(loaded.is_valid());
+	VFX_REQUIRE(loaded.is_valid());
 	CHECK(loaded->get_bursts() == saved);
 	CHECK(loaded->get_burst_time(0) == doctest::Approx(1.5));
+	CHECK(DirAccess::remove_absolute(path) == OK);
 
 	// A list saved before (always sorted) loads as it was.
 	Array old;
@@ -474,7 +489,7 @@ TEST_CASE("[VFX] Block bindings keep their order") {
 	block->bind_property("angle", "turn");
 	CHECK(block->get_binding("strength") == StringName("speed"));
 	Dictionary bindings = block->get_bindings();
-	REQUIRE(bindings.size() == 3);
+	VFX_REQUIRE(bindings.size() == 3);
 	CHECK(StringName(bindings.get_key_at_index(0)) == StringName("strength"));
 	CHECK(StringName(bindings.get_key_at_index(1)) == StringName("color"));
 	CHECK(StringName(bindings.get_key_at_index(2)) == StringName("angle"));
@@ -617,7 +632,7 @@ TEST_CASE("[VFX] Parameters") {
 	CHECK(system->add_parameter("count", VFXSystem::PARAM_INT, 4) == OK);
 
 	// Insertion order is kept.
-	REQUIRE(system->get_parameter_count() == 3);
+	VFX_REQUIRE(system->get_parameter_count() == 3);
 	CHECK(system->get_parameter_name(0) == StringName("speed"));
 	CHECK(system->get_parameter_name(1) == StringName("tint"));
 	CHECK(system->get_parameter_name(2) == StringName("count"));
@@ -646,7 +661,7 @@ TEST_CASE("[VFX] Parameters") {
 	system->remove_parameter("velocity");
 	CHECK(system->get_parameter_count() == 2);
 	PackedStringArray messages = system->validate_emitter(0);
-	REQUIRE(messages.size() == 1);
+	VFX_REQUIRE(messages.size() == 1);
 	CHECK(messages[0] == "Missing parameter: velocity.");
 }
 
@@ -664,7 +679,7 @@ TEST_CASE("[VFX] Parameters survive a copy") {
 	system->set_loop(true);
 
 	Ref<VFXSystem> copy = system->duplicate(true);
-	REQUIRE(copy->get_parameter_count() == 3);
+	VFX_REQUIRE(copy->get_parameter_count() == 3);
 	CHECK(copy->get_parameter_name(0) == StringName("b"));
 	CHECK(copy->get_parameter_name(1) == StringName("a"));
 	CHECK(copy->get_parameter_name(2) == StringName("c"));
@@ -700,7 +715,7 @@ TEST_CASE("[VFX] Parameters can be inserted, moved, retyped and given a default"
 	CHECK(system->add_parameter("e", VFXSystem::PARAM_FLOAT, 1.0, -2) == ERR_INVALID_PARAMETER);
 	ERR_PRINT_ON;
 	SIGNAL_CHECK_FALSE("changed");
-	REQUIRE(system->get_parameter_count() == 4);
+	VFX_REQUIRE(system->get_parameter_count() == 4);
 	CHECK(system->get_parameter_name(0) == StringName("a"));
 	CHECK(system->get_parameter_name(1) == StringName("b"));
 	CHECK(system->get_parameter_name(2) == StringName("c"));
@@ -768,10 +783,11 @@ TEST_CASE("[VFX] Parameters can be inserted, moved, retyped and given a default"
 	const String path = TestUtils::get_temp_path("vfx_parameters.tres");
 	// No emitter: the test output class is not registered, so it cannot be saved.
 	system->remove_emitter(0);
-	REQUIRE(ResourceSaver::save(system, path) == OK);
+	const Error save_error = ResourceSaver::save(system, path);
+	VFX_REQUIRE(save_error == OK);
 	Ref<VFXSystem> loaded = ResourceLoader::load(path, "", ResourceFormatLoader::CACHE_MODE_IGNORE);
-	REQUIRE(loaded.is_valid());
-	REQUIRE(loaded->get_parameter_count() == 4);
+	VFX_REQUIRE(loaded.is_valid());
+	VFX_REQUIRE(loaded->get_parameter_count() == 4);
 	for (int i = 0; i < 4; i++) {
 		CHECK(loaded->get_parameter_name(i) == system->get_parameter_name(i));
 		CHECK(loaded->get_parameter_type(i) == system->get_parameter_type(i));
@@ -779,6 +795,7 @@ TEST_CASE("[VFX] Parameters can be inserted, moved, retyped and given a default"
 	}
 	CHECK(loaded->get_parameter_name(0) == StringName("d"));
 	CHECK(loaded->get_parameter_default(1) == Variant(Vector3(4, 5, 6)));
+	CHECK(DirAccess::remove_absolute(path) == OK);
 }
 
 TEST_CASE("[VFX] Validation") {
@@ -789,7 +806,7 @@ TEST_CASE("[VFX] Validation") {
 		a->set_event_target(5);
 		system->add_emitter(a);
 		PackedStringArray messages = system->validate_emitter(0);
-		REQUIRE(messages.size() == 1);
+		VFX_REQUIRE(messages.size() == 1);
 		CHECK(messages[0] == "Event target is out of range.");
 	}
 	SUBCASE("Event target is the emitter itself") {
@@ -810,7 +827,7 @@ TEST_CASE("[VFX] Validation") {
 		system->add_emitter(a);
 		system->add_emitter(make_emitter());
 		PackedStringArray messages = system->validate_emitter(0);
-		REQUIRE(messages.size() == 1);
+		VFX_REQUIRE(messages.size() == 1);
 		CHECK(messages[0] == "Event target must use the Event spawn mode.");
 	}
 	SUBCASE("Emitter targeted by more than one emitter") {
@@ -824,7 +841,7 @@ TEST_CASE("[VFX] Validation") {
 		system->add_emitter(b);
 		system->add_emitter(make_emitter(VFXEmitter::SPAWN_EVENT));
 		PackedStringArray messages = system->validate_emitter(2);
-		REQUIRE(messages.size() == 1);
+		VFX_REQUIRE(messages.size() == 1);
 		CHECK(messages[0] == "Emitter is targeted by more than one emitter.");
 		CHECK(system->validate_emitter(0).is_empty());
 	}
@@ -833,7 +850,7 @@ TEST_CASE("[VFX] Validation") {
 		system.instantiate();
 		system->add_emitter(make_emitter(VFXEmitter::SPAWN_EVENT));
 		PackedStringArray messages = system->validate_emitter(0);
-		REQUIRE(messages.size() == 1);
+		VFX_REQUIRE(messages.size() == 1);
 		CHECK(messages[0] == "Event spawn mode needs an emitter that targets this one.");
 	}
 	SUBCASE("Missing parameter is reported once per name, in order") {
@@ -853,7 +870,7 @@ TEST_CASE("[VFX] Validation") {
 		a->add_block(VFXBlock::STAGE_UPDATE, disabled);
 		system->add_emitter(a);
 		PackedStringArray messages = system->validate_emitter(0);
-		REQUIRE(messages.size() == 2);
+		VFX_REQUIRE(messages.size() == 2);
 		CHECK(messages[0] == "Missing parameter: zeta.");
 		CHECK(messages[1] == "Missing parameter: alpha.");
 	}
@@ -864,7 +881,7 @@ TEST_CASE("[VFX] Validation") {
 		a.instantiate();
 		system->add_emitter(a);
 		PackedStringArray messages = system->validate_emitter(0);
-		REQUIRE(messages.size() == 1);
+		VFX_REQUIRE(messages.size() == 1);
 		CHECK(messages[0] == "Emitter has no output.");
 	}
 	SUBCASE("A valid system with an event link") {
@@ -979,7 +996,7 @@ TEST_CASE("[VFX] Attribute packing") {
 		CHECK(builder.attribute("v0") == "USERDATA2");
 		CHECK(builder.attribute("v4") == "USERDATA6");
 		builder.declare_attribute("v5", Variant::VECTOR4);
-		REQUIRE(builder.get_errors().size() == 1);
+		VFX_REQUIRE(builder.get_errors().size() == 1);
 		CHECK(builder.get_errors()[0] == "Custom attributes exceed 24 floats.");
 		// Reported once.
 		builder.declare_attribute("v6", Variant::FLOAT);
@@ -1067,7 +1084,7 @@ TEST_CASE("[SceneTree][VFX] Bindings become uniforms") {
 	CHECK(result.code.contains("uniform float p_lift"));
 	CHECK(result.code.contains("VELOCITY.y = p_lift"));
 	CHECK_FALSE(result.code.contains("p_unused"));
-	REQUIRE(result.used_parameters.size() == 1);
+	VFX_REQUIRE(result.used_parameters.size() == 1);
 	CHECK(result.used_parameters[0] == StringName("lift"));
 	CHECK(is_valid_shader(result.code));
 
@@ -1103,7 +1120,7 @@ TEST_CASE("[SceneTree][VFX] Bindings become uniforms") {
 	CHECK(result.errors.is_empty());
 	CHECK(result.code.contains("uniform sampler2D t_0"));
 	CHECK(result.code.contains("COLOR = texture(t_0, vec2(0.5));"));
-	REQUIRE(result.textures.has("t_0"));
+	VFX_REQUIRE(result.textures.has("t_0"));
 	CHECK(result.textures["t_0"].ptr() == texture.ptr());
 	CHECK(is_valid_shader(result.code));
 	system->add_parameter("image", VFXSystem::PARAM_TEXTURE, Variant());
@@ -1141,9 +1158,9 @@ TEST_CASE("[SceneTree][VFX] Events and determinism") {
 	const String death = "if (CUSTOM.y >= 1.0 || (1.0 - CUSTOM.y) * CUSTOM.w <= DELTA) {";
 	CHECK(result_b.code.contains(death));
 	const int death_branch = result_a.code.find(death);
-	REQUIRE(death_branch != -1);
+	VFX_REQUIRE(death_branch != -1);
 	const int deactivate = result_a.code.find("ACTIVE = false;", death_branch);
-	REQUIRE(deactivate != -1);
+	VFX_REQUIRE(deactivate != -1);
 	CHECK(result_a.code.substr(death_branch, deactivate - death_branch).count("emit_subparticle(") == 3);
 	CHECK(is_valid_shader(result_a.code));
 	CHECK(is_valid_shader(result_b.code));
@@ -1176,7 +1193,7 @@ TEST_CASE("[SceneTree][VFX] Events and determinism") {
 	b->add_block(VFXBlock::STAGE_UPDATE, uses_first);
 	result = VFXCompiler::compile(system, 1);
 	CHECK(result.errors.is_empty());
-	REQUIRE(result.used_parameters.size() == 2);
+	VFX_REQUIRE(result.used_parameters.size() == 2);
 	CHECK(result.used_parameters[0] == StringName("first"));
 	CHECK(result.used_parameters[1] == StringName("third"));
 	CHECK(result.code.find("uniform float p_first") < result.code.find("uniform float p_third"));
@@ -1217,7 +1234,7 @@ TEST_CASE("[SceneTree][VFX] Shader cache keeps the last good shader") {
 
 		const String good = VFXCompiler::compile(system, 0).code;
 		Ref<Shader> shader = system->get_emitter_shader(0);
-		REQUIRE(shader.is_valid());
+		VFX_REQUIRE(shader.is_valid());
 		CHECK(shader->get_code() == good);
 		CHECK(system->get_emitter_errors(0).is_empty());
 		system->recompile_now();
@@ -1288,10 +1305,10 @@ TEST_CASE("[SceneTree][VFX] Shader cache keeps the last good shader") {
 		system->add_emitter(emitter);
 
 		Ref<Shader> shader = system->get_emitter_shader(0);
-		REQUIRE(shader.is_valid());
+		VFX_REQUIRE(shader.is_valid());
 		CHECK(shader->get_default_texture_parameter("t_0").ptr() == texture.ptr());
 		LocalVector<StringName> used = system->get_emitter_used_parameters(0);
-		REQUIRE(used.size() == 1);
+		VFX_REQUIRE(used.size() == 1);
 		CHECK(used[0] == StringName("lift"));
 
 		// A failed compile keeps them too.
@@ -1326,9 +1343,9 @@ TEST_CASE("[SceneTree][VFX] Shader cache keeps the last good shader") {
 
 		// A new shader: the texture is handed over once, when the shader already has its server RID.
 		Ref<Shader> shader = system->get_emitter_shader(0);
-		REQUIRE(shader.is_valid());
+		VFX_REQUIRE(shader.is_valid());
 		CHECK(shader->get_default_texture_parameter("t_0").ptr() == texture.ptr());
-		REQUIRE(texture->shader_rid_valid.size() == 1);
+		VFX_REQUIRE(texture->shader_rid_valid.size() == 1);
 		CHECK(texture->shader_rid_valid[0]);
 
 		// Another texture, same code: it is handed over too.
@@ -1340,7 +1357,7 @@ TEST_CASE("[SceneTree][VFX] Shader cache keeps the last good shader") {
 		system->recompile_now();
 		CHECK(shader->get_code() == code);
 		CHECK(shader->get_default_texture_parameter("t_0").ptr() == other.ptr());
-		REQUIRE(other->shader_rid_valid.size() == 1);
+		VFX_REQUIRE(other->shader_rid_valid.size() == 1);
 		CHECK(other->shader_rid_valid[0]);
 		CHECK(texture->shader_rid_valid.size() == 1);
 
@@ -1356,7 +1373,7 @@ TEST_CASE("[SceneTree][VFX] Shader cache keeps the last good shader") {
 		flames->add_block(VFXBlock::STAGE_UPDATE, color_over_life);
 		fire->add_emitter(flames);
 		Ref<Shader> fire_shader = fire->get_emitter_shader(0);
-		REQUIRE(fire_shader.is_valid());
+		VFX_REQUIRE(fire_shader.is_valid());
 		CHECK(fire_shader->get_default_texture_parameter("t_0").ptr() == color_over_life->get_gradient_texture().ptr());
 		const RID server_texture = RenderingServer::get_singleton()->shader_get_default_texture_parameter(fire_shader->get_rid(), "t_0");
 		if (server_texture.is_valid()) {
@@ -1470,12 +1487,13 @@ TEST_CASE("[SceneTree][VFX] Every emitter is compiled at the deferred recompile 
 			system->add_emitter(emitter);
 		}
 		const String path = TestUtils::get_temp_path("vfx_compiled_at_load.tres");
-		REQUIRE(ResourceSaver::save(system, path) == OK);
+		const Error save_error = ResourceSaver::save(system, path);
+		VFX_REQUIRE(save_error == OK);
 		MessageQueue::get_singleton()->flush();
 
 		Ref<VFXSystem> loaded = ResourceLoader::load(path, "", ResourceFormatLoader::CACHE_MODE_IGNORE);
-		REQUIRE(loaded.is_valid());
-		REQUIRE(loaded->get_emitter_count() == 2);
+		VFX_REQUIRE(loaded.is_valid());
+		VFX_REQUIRE(loaded->get_emitter_count() == 2);
 		SIGNAL_WATCH(loaded.ptr(), "shaders_changed");
 		MessageQueue::get_singleton()->flush();
 		// Only a compile at the deferred recompile announces new shaders.
@@ -1483,9 +1501,10 @@ TEST_CASE("[SceneTree][VFX] Every emitter is compiled at the deferred recompile 
 		SIGNAL_UNWATCH(loaded.ptr(), "shaders_changed");
 		for (int i = 0; i < 2; i++) {
 			const Ref<Shader> shader = loaded->get_emitter_shader(i);
-			REQUIRE(shader.is_valid());
+			VFX_REQUIRE(shader.is_valid());
 			CHECK(shader->get_code() == VFXCompiler::compile(loaded, i).code);
 		}
+		CHECK(DirAccess::remove_absolute(path) == OK);
 	}
 }
 
@@ -1599,7 +1618,7 @@ TEST_CASE("[SceneTree][VFX] Every Initialize block compiles") {
 		CHECK(result.code.contains("texture(t_0, vec2("));
 		// The gradient replaces the constant colour.
 		CHECK_FALSE(result.code.contains("vec4(1.0, 1.0, 1.0, 1.0)"));
-		REQUIRE(result.textures.has("t_0"));
+		VFX_REQUIRE(result.textures.has("t_0"));
 		CHECK(Ref<GradientTexture1D>(result.textures["t_0"]).is_valid());
 		CHECK(block->get_gradient_texture()->get_gradient() == gradient);
 	}
@@ -1769,7 +1788,7 @@ static Ref<Curve> make_curve() {
 static String section_after(const String &p_code, const String &p_marker) {
 	const int from = p_code.find(p_marker);
 	REQUIRE(from != -1);
-	return p_code.substr(from);
+	return from == -1 ? String() : p_code.substr(from);
 }
 
 TEST_CASE("[SceneTree][VFX] Every Update block compiles") {
@@ -1867,7 +1886,7 @@ TEST_CASE("[SceneTree][VFX] Every Update block compiles") {
 		CHECK(is_valid_shader(result.code));
 		// `size` takes USERDATA1.x, so the whole-slot vec4 goes to USERDATA2.
 		const int copy = result.code.find("USERDATA2 = COLOR;");
-		REQUIRE(copy != -1);
+		VFX_REQUIRE(copy != -1);
 		CHECK(copy < result.code.find("void process()"));
 		const String process = section_after(result.code, "void process()");
 		CHECK(process.contains("COLOR = USERDATA2 * "));
@@ -1875,7 +1894,7 @@ TEST_CASE("[SceneTree][VFX] Every Update block compiles") {
 		CHECK_FALSE(process.contains("COLOR = COLOR"));
 		// The same sRGB to linear conversion as the Color block.
 		CHECK(process.contains("12.92"));
-		REQUIRE(result.textures.has("t_0"));
+		VFX_REQUIRE(result.textures.has("t_0"));
 		CHECK(Ref<GradientTexture1D>(result.textures["t_0"]).is_valid());
 		CHECK(block->get_gradient_texture()->get_gradient() == block->get_gradient());
 	}
@@ -1893,12 +1912,12 @@ TEST_CASE("[SceneTree][VFX] Every Update block compiles") {
 		CHECK(result.errors.is_empty());
 		CHECK(is_valid_shader(result.code));
 		const int copy = result.code.find("USERDATA1.y = USERDATA1.x;");
-		REQUIRE(copy != -1);
+		VFX_REQUIRE(copy != -1);
 		CHECK(copy < result.code.find("void process()"));
 		const String process = section_after(result.code, "void process()");
 		CHECK(process.contains("USERDATA1.x = USERDATA1.y * "));
 		CHECK_FALSE(process.contains("USERDATA1.x *="));
-		REQUIRE(result.textures.has("t_0"));
+		VFX_REQUIRE(result.textures.has("t_0"));
 		CHECK(Ref<CurveTexture>(result.textures["t_0"]).is_valid());
 		CHECK(block->get_curve_texture()->get_curve() == block->get_curve());
 	}
@@ -1922,7 +1941,7 @@ TEST_CASE("[SceneTree][VFX] Every Update block compiles") {
 		const VFXCompileResult result = VFXCompiler::compile(system, 0);
 		CHECK(result.errors.is_empty());
 		const int copy = result.code.find("USERDATA1.y = USERDATA1.x;");
-		REQUIRE(copy != -1);
+		VFX_REQUIRE(copy != -1);
 		CHECK(copy > result.code.find("// Size"));
 		CHECK(copy > result.code.find("// Color"));
 		CHECK(copy < result.code.find("void process()"));
@@ -2001,15 +2020,99 @@ TEST_CASE("[SceneTree][VFX] Every Update block compiles") {
 		CHECK(result.errors.is_empty());
 		CHECK(is_valid_shader(result.code));
 		const int kill = result.code.find("ACTIVE = false;", result.code.find("// Collide"));
-		REQUIRE(kill != -1);
+		VFX_REQUIRE(kill != -1);
 		// Nothing between the kill and the event can stop the event: no return, no else.
 		const int event = result.code.find("emit_subparticle(", kill);
-		REQUIRE(event != -1);
+		VFX_REQUIRE(event != -1);
 		const String between = result.code.substr(kill, event - kill);
 		CHECK_FALSE(between.contains("return"));
 		CHECK_FALSE(between.contains("else"));
-		CHECK(between.contains("if (COLLIDED) {"));
+		// The particle was not in contact before: it is the frame the contact begins.
+		CHECK(between.contains("if (COLLIDED && USERDATA1.y < 0.5) {"));
 		CHECK(result.code.count("emit_subparticle(") == 2);
+	}
+
+	SUBCASE("An on-collision event fires when a contact begins, not on every frame of it") {
+		Ref<VFXSystem> system;
+		system.instantiate();
+		Ref<VFXEmitter> drops = make_emitter();
+		Ref<VFXEmitter> splash = make_emitter(VFXEmitter::SPAWN_EVENT);
+		system->add_emitter(drops);
+		system->add_emitter(splash);
+		drops->set_event_target(1);
+		drops->set_event_count(2);
+		Ref<VFXBlockCollide> collide;
+		collide.instantiate();
+		drops->add_block(VFXBlock::STAGE_UPDATE, collide);
+
+		// `size` is USERDATA1.x; the "in contact last frame" flag is the next float.
+		drops->set_event_trigger(VFXEmitter::EVENT_ON_COLLISION);
+		const VFXBlockCollide::Response responses[] = { VFXBlockCollide::RESPONSE_BOUNCE, VFXBlockCollide::RESPONSE_SLIDE, VFXBlockCollide::RESPONSE_KILL };
+		for (const VFXBlockCollide::Response response : responses) {
+			CAPTURE(int(response));
+			collide->set_response(response);
+			const VFXCompileResult result = VFXCompiler::compile(system, 0);
+			CHECK(result.errors.is_empty());
+			CHECK(is_valid_shader(result.code));
+			const String events = section_after(result.code, "if (COLLIDED && USERDATA1.y < 0.5) {");
+			CHECK(events.count("emit_subparticle(") == 2);
+			// Written after the events, every frame, in contact or not: right after the brace that
+			// closes the event `if` (both at the indentation of process()'s body), once.
+			CHECK(events.contains("FLAG_EMIT_COLOR);\n\t}\n\tUSERDATA1.y = COLLIDED ? 1.0 : 0.0;\n"));
+			CHECK(result.code.count("USERDATA1.y = COLLIDED") == 1);
+			CHECK_FALSE(result.code.contains("if (COLLIDED) {\n\t\temit_subparticle"));
+			// Cleared at spawn with the rest of the slot.
+			CHECK(section_after(result.code, "void start()").contains("USERDATA1 = vec4(0.0);"));
+		}
+
+		// Other triggers, and an on-collision trigger without a target, do not use the float.
+		const VFXEmitter::EventTrigger others[] = { VFXEmitter::EVENT_ON_DEATH, VFXEmitter::EVENT_INTERVAL };
+		for (const VFXEmitter::EventTrigger trigger : others) {
+			CAPTURE(int(trigger));
+			drops->set_event_trigger(trigger);
+			const VFXCompileResult result = VFXCompiler::compile(system, 0);
+			CHECK(result.errors.is_empty());
+			CHECK_FALSE(result.code.contains("USERDATA1.y"));
+		}
+		drops->set_event_trigger(VFXEmitter::EVENT_ON_COLLISION);
+		drops->set_event_target(-1);
+		splash->set_spawn_mode(VFXEmitter::SPAWN_RATE);
+		VFXCompileResult result = VFXCompiler::compile(system, 0);
+		CHECK(result.errors.is_empty());
+		CHECK_FALSE(result.code.contains("USERDATA1.y"));
+		drops->set_event_target(1);
+		splash->set_spawn_mode(VFXEmitter::SPAWN_EVENT);
+
+		// The flag counts toward the 24 floats: 23 custom floats and the size fill them.
+		Ref<VFXBlockSetAttribute> three;
+		three.instantiate();
+		three->set_attribute_name("three");
+		three->set_type(VFXBlockSetAttribute::TYPE_VECTOR3);
+		drops->add_block(VFXBlock::STAGE_UPDATE, three);
+		for (int i = 0; i < 5; i++) {
+			Ref<VFXBlockSetAttribute> four;
+			four.instantiate();
+			four->set_attribute_name("four" + itos(i));
+			four->set_type(VFXBlockSetAttribute::TYPE_VECTOR4);
+			drops->add_block(VFXBlock::STAGE_UPDATE, four);
+		}
+		drops->set_event_trigger(VFXEmitter::EVENT_ON_DEATH);
+		result = VFXCompiler::compile(system, 0);
+		CHECK(result.errors.is_empty());
+		drops->set_event_trigger(VFXEmitter::EVENT_ON_COLLISION);
+		result = VFXCompiler::compile(system, 0);
+		CHECK(result.errors.size() == 1);
+		CHECK(result.errors.has("Custom attributes exceed 24 floats."));
+
+		// A Set Attribute block cannot take the flag's name.
+		Ref<VFXBlockSetAttribute> reserved;
+		reserved.instantiate();
+		reserved->set_attribute_name("was_colliding");
+		Ref<VFXEmitter> other = make_emitter();
+		other->add_block(VFXBlock::STAGE_UPDATE, reserved);
+		system->add_emitter(other);
+		result = VFXCompiler::compile(system, 2);
+		CHECK(has_error_containing(result.errors, "reserved"));
 	}
 
 	SUBCASE("Blocks are Update-only, except the two that run in both stages") {
@@ -2158,6 +2261,70 @@ TEST_CASE("[SceneTree][VFX] Every Update block compiles") {
 		CHECK(has_error_containing(result.errors, "already declared"));
 	}
 
+	SUBCASE("Set attribute: changing the type and back restores the value") {
+		Ref<VFXBlockSetAttribute> block;
+		block.instantiate();
+		block->set_attribute_name("dir");
+		block->set_type(VFXBlockSetAttribute::TYPE_VECTOR3);
+		block->set_value(Vector3(1, 2, 3));
+		block->set_type(VFXBlockSetAttribute::TYPE_FLOAT);
+		CHECK(block->get_value() == Variant(1.0));
+		block->set_type(VFXBlockSetAttribute::TYPE_VECTOR3);
+		CHECK(block->get_value() == Variant(Vector3(1, 2, 3)));
+		block->set_type(VFXBlockSetAttribute::TYPE_VECTOR2);
+		CHECK(block->get_value() == Variant(Vector2(1, 2)));
+		block->set_type(VFXBlockSetAttribute::TYPE_VECTOR4);
+		CHECK(block->get_value() == Variant(Vector4(1, 2, 3, 0)));
+		block->set_type(VFXBlockSetAttribute::TYPE_VECTOR3);
+		CHECK(block->get_value() == Variant(Vector3(1, 2, 3)));
+
+		// As the Inspector does it: the type is changed, then the value, and both are undone.
+		UndoRedo *undo_redo = memnew(UndoRedo);
+		undo_redo->create_action("Set type");
+		undo_redo->add_do_property(block.ptr(), "type", VFXBlockSetAttribute::TYPE_FLOAT);
+		undo_redo->add_undo_property(block.ptr(), "type", block->get_type());
+		undo_redo->commit_action();
+		CHECK(block->get_value() == Variant(1.0));
+		undo_redo->create_action("Set value");
+		undo_redo->add_do_property(block.ptr(), "value", 5.0);
+		undo_redo->add_undo_property(block.ptr(), "value", block->get_value());
+		undo_redo->commit_action();
+		CHECK(block->get_value() == Variant(5.0));
+		undo_redo->undo();
+		CHECK(block->get_value() == Variant(1.0));
+		undo_redo->undo();
+		CHECK(block->get_type() == VFXBlockSetAttribute::TYPE_VECTOR3);
+		CHECK(block->get_value() == Variant(Vector3(1, 2, 3)));
+		// Redone, the edited first component shows through the wider type.
+		undo_redo->redo();
+		undo_redo->redo();
+		CHECK(block->get_value() == Variant(5.0));
+		block->set_type(VFXBlockSetAttribute::TYPE_VECTOR3);
+		CHECK(block->get_value() == Variant(Vector3(5, 2, 3)));
+		memdelete(undo_redo);
+
+		// A value of the block's type replaces all its components; missing ones are 0.
+		block->set_value(Vector2(7, 8));
+		CHECK(block->get_value() == Variant(Vector3(7, 8, 0)));
+
+		// A file saved before the full value was kept loads with the same value, and saves the same.
+		const String path = TestUtils::get_temp_path("vfx_set_attribute_old.tres");
+		{
+			Ref<FileAccess> file = FileAccess::open(path, FileAccess::WRITE);
+			VFX_REQUIRE(file.is_valid());
+			file->store_string("[gd_resource type=\"VFXBlockSetAttribute\" format=3]\n\n[resource]\nattribute_name = &\"dir\"\ntype = 2\nvalue = Vector3(1, 2, 3)\n");
+		}
+		Ref<VFXBlockSetAttribute> loaded = ResourceLoader::load(path, "", ResourceFormatLoader::CACHE_MODE_IGNORE);
+		VFX_REQUIRE(loaded.is_valid());
+		CHECK(loaded->get_attribute_name() == StringName("dir"));
+		CHECK(loaded->get_type() == VFXBlockSetAttribute::TYPE_VECTOR3);
+		CHECK(loaded->get_value() == Variant(Vector3(1, 2, 3)));
+		const Error save_error = ResourceSaver::save(loaded, path);
+		VFX_REQUIRE(save_error == OK);
+		CHECK(FileAccess::get_file_as_string(path).contains("value = Vector3(1, 2, 3)"));
+		CHECK(DirAccess::remove_absolute(path) == OK);
+	}
+
 	SUBCASE("Determinism") {
 		Ref<VFXBlockTurbulence> a;
 		a.instantiate();
@@ -2279,7 +2446,7 @@ TEST_CASE("[SceneTree][VFX] Invalid custom code is contained") {
 	system->recompile_now();
 	CHECK(system->get_emitter_errors(0).is_empty());
 	Ref<Shader> good_shader = system->get_emitter_shader(0);
-	REQUIRE(good_shader.is_valid());
+	VFX_REQUIRE(good_shader.is_valid());
 	const String good_code = good_shader->get_code();
 	CHECK(good_code.contains("// Custom Code\n\t{\n\t\tCOLOR.a = 0.5;\n\t}\n"));
 
@@ -2288,7 +2455,7 @@ TEST_CASE("[SceneTree][VFX] Invalid custom code is contained") {
 	system->recompile_now();
 	ERR_PRINT_ON;
 	PackedStringArray errors = system->get_emitter_errors(0);
-	REQUIRE(errors.size() == 1);
+	VFX_REQUIRE(errors.size() == 1);
 	CHECK(errors[0].begins_with("Custom Code: "));
 	CHECK(errors[0].ends_with(" (line 1 of the block)."));
 	// The emitter keeps its last good shader; the other emitter is not affected.
@@ -2296,7 +2463,7 @@ TEST_CASE("[SceneTree][VFX] Invalid custom code is contained") {
 	CHECK(good_shader->get_code() == good_code);
 	CHECK(system->get_emitter_errors(1).is_empty());
 	Ref<Shader> other_shader = system->get_emitter_shader(1);
-	REQUIRE(other_shader.is_valid());
+	VFX_REQUIRE(other_shader.is_valid());
 	CHECK(is_valid_shader(other_shader->get_code()));
 	CHECK(other_shader->get_code().contains("COLOR.r = 0.25;"));
 
@@ -2306,7 +2473,7 @@ TEST_CASE("[SceneTree][VFX] Invalid custom code is contained") {
 	system->recompile_now();
 	ERR_PRINT_ON;
 	errors = system->get_emitter_errors(0);
-	REQUIRE(errors.size() == 1);
+	VFX_REQUIRE(errors.size() == 1);
 	CHECK(errors[0].begins_with("Custom Code: "));
 	CHECK(errors[0].ends_with(" (line 3 of the block)."));
 
@@ -2324,7 +2491,7 @@ TEST_CASE("[SceneTree][VFX] Invalid custom code is contained") {
 	system->recompile_now();
 	ERR_PRINT_ON;
 	errors = system->get_emitter_errors(0);
-	REQUIRE(errors.size() == 1);
+	VFX_REQUIRE(errors.size() == 1);
 	CHECK(errors[0].begins_with("Custom Code: "));
 	CHECK(errors[0].ends_with(" (line 2 of the block)."));
 	CHECK(system->get_emitter_errors(1).is_empty());
@@ -2349,7 +2516,7 @@ TEST_CASE("[SceneTree][VFX] Invalid custom code is contained") {
 	system->recompile_now();
 	ERR_PRINT_ON;
 	errors = system->get_emitter_errors(1);
-	REQUIRE(errors.size() == 1);
+	VFX_REQUIRE(errors.size() == 1);
 	CHECK_FALSE(errors[0].begins_with("Custom Code: "));
 	CHECK(system->get_emitter_errors(0).is_empty());
 }
@@ -2376,40 +2543,40 @@ static PackedStringArray compile_custom_errors(const Vector<String> &p_codes, co
 TEST_CASE("[SceneTree][VFX] Custom code errors are blamed on the block wherever they are found") {
 	SUBCASE("An extra closing brace ends process() early") {
 		const PackedStringArray errors = compile_custom_errors({ "float x = 1.0;\nCOLOR.a = x; }" });
-		REQUIRE(errors.size() == 1);
+		VFX_REQUIRE(errors.size() == 1);
 		CHECK(errors[0].begins_with("Custom Code: "));
 		CHECK(errors[0].ends_with(" (line 2 of the block)."));
 	}
 
 	SUBCASE("An unclosed brace") {
 		const PackedStringArray errors = compile_custom_errors({ "if (true) {\nCOLOR.a = 0.5;" });
-		REQUIRE(errors.size() == 1);
+		VFX_REQUIRE(errors.size() == 1);
 		CHECK(errors[0].begins_with("Custom Code: "));
 		CHECK(errors[0].ends_with(" (line 2 of the block)."));
 	}
 
 	SUBCASE("An unterminated comment") {
 		const PackedStringArray errors = compile_custom_errors({ "/* never closed\nCOLOR.a = 0.5;" });
-		REQUIRE(errors.size() == 1);
+		VFX_REQUIRE(errors.size() == 1);
 		CHECK(errors[0].begins_with("Custom Code: "));
 		CHECK(errors[0].ends_with(" (line 2 of the block)."));
 	}
 
 	SUBCASE("Trailing blank lines do not count") {
 		const PackedStringArray errors = compile_custom_errors({ "if (true) {\nCOLOR.a = 0.5;\n\n\n" });
-		REQUIRE(errors.size() == 1);
+		VFX_REQUIRE(errors.size() == 1);
 		CHECK(errors[0].ends_with(" (line 2 of the block)."));
 	}
 
 	SUBCASE("The culprit is the block that breaks it, not the one the error lands in") {
 		// The first block closes process(), so the second block's lines are where the parser stops.
 		const PackedStringArray errors = compile_custom_errors({ "float x = 1.0;\nCOLOR.a = x; }", "COLOR.r = 0.25;" });
-		REQUIRE(errors.size() == 1);
+		VFX_REQUIRE(errors.size() == 1);
 		CHECK(errors[0].begins_with("Custom Code: "));
 		CHECK(errors[0].ends_with(" (line 2 of the block)."));
 		// Reversed: the culprit comes second and is the only one with two lines.
 		const PackedStringArray reversed = compile_custom_errors({ "COLOR.r = 0.25;", "float x = 1.0;\nCOLOR.a = x; }" });
-		REQUIRE(reversed.size() == 1);
+		VFX_REQUIRE(reversed.size() == 1);
 		CHECK(reversed[0].ends_with(" (line 2 of the block)."));
 	}
 
@@ -2417,7 +2584,7 @@ TEST_CASE("[SceneTree][VFX] Custom code errors are blamed on the block wherever 
 		Ref<TestBlock> broken = make_block();
 		broken->raw_code = "this is not glsl;";
 		const PackedStringArray errors = compile_custom_errors({ "COLOR.a = 0.5;" }, broken);
-		REQUIRE(errors.size() == 1);
+		VFX_REQUIRE(errors.size() == 1);
 		CHECK(errors[0].begins_with("Generated shader is invalid: "));
 	}
 
@@ -2425,7 +2592,7 @@ TEST_CASE("[SceneTree][VFX] Custom code errors are blamed on the block wherever 
 		Ref<TestBlock> broken = make_block();
 		broken->raw_code = "this is not glsl;";
 		const PackedStringArray errors = compile_custom_errors({}, broken);
-		REQUIRE(errors.size() == 1);
+		VFX_REQUIRE(errors.size() == 1);
 		CHECK(errors[0].begins_with("Generated shader is invalid: "));
 		CHECK(errors[0].contains("(line "));
 	}
@@ -2444,7 +2611,7 @@ TEST_CASE("[SceneTree][VFX] Custom code errors are blamed on the block wherever 
 		update_code->set_code("COLOR.r = 0.25;");
 		emitter->add_block(VFXBlock::STAGE_UPDATE, update_code);
 		const PackedStringArray errors = VFXCompiler::compile(system, 0).errors;
-		REQUIRE(errors.size() == 1);
+		VFX_REQUIRE(errors.size() == 1);
 		CHECK(errors[0].begins_with("Custom Code: "));
 		CHECK(errors[0].ends_with(" (line 2 of the block)."));
 	}
@@ -2474,7 +2641,7 @@ TEST_CASE("[SceneTree][VFX] Attractor nodes push every particle") {
 		CHECK(result.code.count(statement) == 1);
 		const int process = result.code.find("void process()");
 		const int attractor = result.code.find(statement);
-		REQUIRE(process != -1);
+		VFX_REQUIRE(process != -1);
 		// In process(), not in start(), before the ageing and before every update block's code.
 		CHECK(attractor > process);
 		CHECK(attractor < result.code.find("CUSTOM.y += DELTA"));
@@ -2503,7 +2670,7 @@ TEST_CASE("[SceneTree][VFX] Billboard output") {
 	output->set_blend_mode(BaseMaterial3D::BLEND_MODE_ADD);
 
 	Ref<BaseMaterial3D> material = output->get_draw_material();
-	REQUIRE(material.is_valid());
+	VFX_REQUIRE(material.is_valid());
 	CHECK(material->get_class() == "StandardMaterial3D");
 	CHECK(material->get_billboard_mode() == BaseMaterial3D::BILLBOARD_PARTICLES);
 	CHECK(material->get_particles_anim_h_frames() == 4);
@@ -2569,8 +2736,14 @@ TEST_CASE("[SceneTree][VFX] Billboard output") {
 		const VFXCompileResult stretched = VFXCompiler::compile(system, 0);
 		CHECK(stretched.errors.is_empty());
 		CHECK(is_valid_shader(stretched.code));
-		CHECK(stretched.code.contains("CUSTOM.z = CUSTOM.y;"));
+		// The phase stays below 1 on the death frame (age 1), which would be frame 0 of a loop.
+		CHECK(stretched.code.contains("CUSTOM.z = min(CUSTOM.y, 0.99999);"));
 		CHECK_FALSE(stretched.code.contains("12.0"));
+		output->set_flipbook_loop(true);
+		const VFXCompileResult stretched_loop = VFXCompiler::compile(system, 0);
+		CHECK(is_valid_shader(stretched_loop.code));
+		CHECK(stretched_loop.code.contains("CUSTOM.z = min(CUSTOM.y, 0.99999);"));
+		output->set_flipbook_loop(false);
 
 		output->set_flipbook_fps(12.0);
 		const VFXCompileResult clamped = VFXCompiler::compile(system, 0);
@@ -2629,13 +2802,13 @@ TEST_CASE("[SceneTree][VFX] Mesh and ribbon outputs") {
 		CHECK(output->get_width() == doctest::Approx(0.2));
 
 		Ref<RibbonTrailMesh> mesh = output->get_draw_mesh();
-		REQUIRE(mesh.is_valid());
+		VFX_REQUIRE(mesh.is_valid());
 		CHECK(mesh->get_sections() == 8);
 		CHECK(mesh->get_size() == doctest::Approx(0.2));
 
 		// Without a material of its own, the default one has trails enabled.
 		Ref<BaseMaterial3D> default_material = output->get_draw_material();
-		REQUIRE(default_material.is_valid());
+		VFX_REQUIRE(default_material.is_valid());
 		CHECK(default_material->get_flag(BaseMaterial3D::FLAG_PARTICLE_TRAILS_MODE));
 
 		output->set_sections(16);
@@ -2658,18 +2831,25 @@ TEST_CASE("[SceneTree][VFX] Mesh and ribbon outputs") {
 	}
 }
 
-// Counts the warnings printed while it lives; they are counted even while printing is off.
+// Counts the warnings and errors printed while it lives; they are counted even while printing is
+// off. The text of the warnings is kept.
 class WarningCounter {
 	ErrorHandlerList handler;
 
 	static void _handle(void *p_self, const char *p_function, const char *p_file, int p_line, const char *p_error, const char *p_message, bool p_editor_notify, ErrorHandlerType p_type) {
+		WarningCounter *self = static_cast<WarningCounter *>(p_self);
 		if (p_type == ERR_HANDLER_WARNING) {
-			static_cast<WarningCounter *>(p_self)->count++;
+			self->count++;
+			self->warnings.push_back(String::utf8(p_error) + " " + String::utf8(p_message));
+		} else {
+			self->error_count++;
 		}
 	}
 
 public:
 	int count = 0;
+	int error_count = 0;
+	LocalVector<String> warnings;
 
 	WarningCounter() {
 		handler.errfunc = _handle;
@@ -2751,8 +2931,8 @@ TEST_CASE("[SceneTree][VFX] Instance builds one particle node per emitter") {
 	CHECK(internal_child_count(instance) == 2);
 	GPUParticles3D *node_a = instance->get_emitter_node(0);
 	GPUParticles3D *node_b = instance->get_emitter_node(1);
-	REQUIRE(node_a != nullptr);
-	REQUIRE(node_b != nullptr);
+	VFX_REQUIRE(node_a != nullptr);
+	VFX_REQUIRE(node_b != nullptr);
 	CHECK(node_a->get_parent() == instance);
 	CHECK(node_a->get_owner() == nullptr);
 	CHECK(node_a->get_amount() == 100);
@@ -2770,13 +2950,13 @@ TEST_CASE("[SceneTree][VFX] Instance builds one particle node per emitter") {
 	CHECK(node_b->get_sub_emitter().is_empty());
 
 	// Each node draws with its emitter's output and processes with its emitter's shared shader.
-	REQUIRE(node_a->get_draw_passes() == 1);
+	VFX_REQUIRE(node_a->get_draw_passes() == 1);
 	CHECK(node_a->get_draw_pass_mesh(0) == billboard->get_draw_mesh());
 	CHECK(node_a->get_material_override() == billboard->get_draw_material());
 	CHECK_FALSE(node_a->is_trail_enabled());
 	Ref<ShaderMaterial> material_a = node_a->get_process_material();
-	REQUIRE(material_a.is_valid());
-	REQUIRE(system->get_emitter_shader(0).is_valid());
+	VFX_REQUIRE(material_a.is_valid());
+	VFX_REQUIRE(system->get_emitter_shader(0).is_valid());
 	CHECK(material_a->get_shader() == system->get_emitter_shader(0));
 	CHECK(process_material(instance, 1)->get_shader() == system->get_emitter_shader(1));
 
@@ -2850,10 +3030,10 @@ TEST_CASE("[SceneTree][VFX] Parameters are per instance") {
 	VFXInstance3D *b = add_instance(system);
 	Ref<ShaderMaterial> material_a = process_material(a, 0);
 	Ref<ShaderMaterial> material_b = process_material(b, 0);
-	REQUIRE(material_a.is_valid());
-	REQUIRE(material_b.is_valid());
+	VFX_REQUIRE(material_a.is_valid());
+	VFX_REQUIRE(material_b.is_valid());
 	CHECK(material_a != material_b);
-	REQUIRE(material_a->get_shader().is_valid());
+	VFX_REQUIRE(material_a->get_shader().is_valid());
 	CHECK(material_a->get_shader() == material_b->get_shader());
 	CHECK(material_a->get_shader()->get_code().contains("uniform float p_lift;"));
 	// The uniform has no default in the shader: every instance writes it.
@@ -2871,11 +3051,11 @@ TEST_CASE("[SceneTree][VFX] Parameters are per instance") {
 	// In the Inspector every parameter is listed; only overrides are stored, and they revert to
 	// the system default.
 	PropertyInfo info;
-	REQUIRE(find_property(a, "parameters/lift", info));
+	VFX_REQUIRE(find_property(a, "parameters/lift", info));
 	CHECK(info.type == Variant::FLOAT);
 	CHECK((info.usage & PROPERTY_USAGE_EDITOR));
 	CHECK((info.usage & PROPERTY_USAGE_STORAGE));
-	REQUIRE(find_property(b, "parameters/lift", info));
+	VFX_REQUIRE(find_property(b, "parameters/lift", info));
 	CHECK((info.usage & PROPERTY_USAGE_EDITOR));
 	CHECK_FALSE((info.usage & PROPERTY_USAGE_STORAGE));
 	CHECK(a->property_can_revert("parameters/lift"));
@@ -2923,18 +3103,18 @@ TEST_CASE("[SceneTree][VFX] Parameters are per instance") {
 	color->bind_property("gradient", "tint");
 	emitter->add_block(VFXBlock::STAGE_UPDATE, color);
 	system->recompile_now();
-	REQUIRE(system->get_emitter_errors(0).is_empty());
+	VFX_REQUIRE(system->get_emitter_errors(0).is_empty());
 	CHECK(material_a->get_shader()->get_code().contains("p_shape"));
 
 	Ref<CurveTexture> curve_a = material_a->get_shader_parameter("p_shape");
 	Ref<CurveTexture> curve_b = material_b->get_shader_parameter("p_shape");
-	REQUIRE(curve_a.is_valid());
-	REQUIRE(curve_b.is_valid());
+	VFX_REQUIRE(curve_a.is_valid());
+	VFX_REQUIRE(curve_b.is_valid());
 	CHECK(curve_a != curve_b);
 	CHECK(curve_a->get_curve() == curve);
 	CHECK(curve_b->get_curve() == curve);
 	Ref<GradientTexture1D> gradient_a = material_a->get_shader_parameter("p_tint");
-	REQUIRE(gradient_a.is_valid());
+	VFX_REQUIRE(gradient_a.is_valid());
 	CHECK(gradient_a->get_gradient() == gradient);
 
 	Ref<Curve> other_curve = make_curve();
@@ -2944,15 +3124,162 @@ TEST_CASE("[SceneTree][VFX] Parameters are per instance") {
 	CHECK(curve_b->get_curve() == curve);
 	CHECK(a->get_parameter("shape") == Variant(other_curve));
 
-	REQUIRE(find_property(a, "parameters/shape", info));
+	VFX_REQUIRE(find_property(a, "parameters/shape", info));
 	CHECK(info.type == Variant::OBJECT);
 	CHECK(info.hint == PROPERTY_HINT_RESOURCE_TYPE);
 	CHECK(info.hint_string == "Curve");
-	REQUIRE(find_property(a, "parameters/tint", info));
+	VFX_REQUIRE(find_property(a, "parameters/tint", info));
 	CHECK(info.hint_string == "Gradient");
 
 	memdelete(a);
 	memdelete(b);
+}
+
+TEST_CASE("[SceneTree][VFX] Saved overrides survive a scene round trip; stale ones are dropped with one warning") {
+	Ref<VFXSystem> system;
+	system.instantiate();
+	system->add_parameter("lift", VFXSystem::PARAM_FLOAT, 1.0);
+	system->add_parameter("gone", VFXSystem::PARAM_VECTOR3, Vector3());
+	system->add_parameter("count", VFXSystem::PARAM_FLOAT, 0.0);
+	system->add_emitter(make_lift_emitter());
+
+	VFXInstance3D *instance = memnew(VFXInstance3D);
+	instance->set_name("FX");
+	instance->set_autoplay(false);
+	instance->set_system(system);
+	instance->set_parameter("lift", 5.0);
+	instance->set_parameter("gone", Vector3(1, 2, 3));
+	instance->set_parameter("count", 3.0);
+
+	// A scene sets `system` before the overrides, so they are checked against it as they come in.
+	List<PropertyInfo> properties;
+	instance->get_property_list(&properties);
+	int system_index = -1;
+	int first_override = -1;
+	int index = 0;
+	for (const PropertyInfo &property : properties) {
+		if (property.name == "system") {
+			system_index = index;
+		} else if (first_override == -1 && property.name.begins_with("parameters/")) {
+			first_override = index;
+		}
+		index++;
+	}
+	VFX_REQUIRE(system_index != -1);
+	VFX_REQUIRE(first_override != -1);
+	CHECK(system_index < first_override);
+
+	Ref<PackedScene> scene;
+	scene.instantiate();
+	const Error pack_error = scene->pack(instance);
+	VFX_REQUIRE(pack_error == OK);
+	memdelete(instance);
+
+	// Valid overrides come back, without a word.
+	{
+		WarningCounter counter;
+		VFXInstance3D *copy = Object::cast_to<VFXInstance3D>(scene->instantiate());
+		VFX_REQUIRE(copy != nullptr);
+		MessageQueue::get_singleton()->flush();
+		CHECK(counter.count == 0);
+		CHECK(counter.error_count == 0);
+		CHECK(copy->get_parameter("lift") == Variant(5.0));
+		CHECK(copy->get_parameter("gone") == Variant(Vector3(1, 2, 3)));
+		CHECK(copy->get_parameter("count") == Variant(3.0));
+		memdelete(copy);
+	}
+
+	// One parameter is removed and another retyped, so its saved float no longer fits.
+	system->remove_parameter("gone");
+	CHECK(system->set_parameter_type("count", VFXSystem::PARAM_COLOR) == OK);
+	{
+		WarningCounter counter;
+		ERR_PRINT_OFF;
+		VFXInstance3D *copy = Object::cast_to<VFXInstance3D>(scene->instantiate());
+		// The warning waits for the end of the load, when the node has its name.
+		MessageQueue::get_singleton()->flush();
+		ERR_PRINT_ON;
+		VFX_REQUIRE(copy != nullptr);
+		CHECK(counter.error_count == 0);
+		CHECK(counter.count == 1);
+		const String warning = counter.warnings.is_empty() ? String() : counter.warnings[0];
+		CHECK(warning.contains("\"FX\""));
+		CHECK(warning.contains("\"gone\""));
+		CHECK(warning.contains("\"count\""));
+		CHECK(copy->get_parameter("lift") == Variant(5.0));
+		CHECK(copy->get_parameter("count") == Variant(Color(1, 1, 1)));
+		PropertyInfo info;
+		CHECK_FALSE(find_property(copy, "parameters/gone", info));
+		VFX_REQUIRE(find_property(copy, "parameters/count", info));
+		CHECK_FALSE((info.usage & PROPERTY_USAGE_STORAGE));
+		VFX_REQUIRE(find_property(copy, "parameters/lift", info));
+		CHECK((info.usage & PROPERTY_USAGE_STORAGE));
+
+		// Nothing more later; saving again keeps only the valid override.
+		MessageQueue::get_singleton()->flush();
+		CHECK(counter.count == 1);
+		Ref<PackedScene> resaved;
+		resaved.instantiate();
+		const Error resave_error = resaved->pack(copy);
+		VFX_REQUIRE(resave_error == OK);
+		memdelete(copy);
+		VFXInstance3D *again = Object::cast_to<VFXInstance3D>(resaved->instantiate());
+		VFX_REQUIRE(again != nullptr);
+		MessageQueue::get_singleton()->flush();
+		CHECK(counter.count == 1);
+		CHECK(again->get_parameter("lift") == Variant(5.0));
+		memdelete(again);
+	}
+
+	// A script that names a parameter the system does not have is still told off.
+	{
+		WarningCounter counter;
+		ERR_PRINT_OFF;
+		VFXInstance3D *copy = Object::cast_to<VFXInstance3D>(scene->instantiate());
+		MessageQueue::get_singleton()->flush();
+		ERR_PRINT_ON;
+		VFX_REQUIRE(copy != nullptr);
+		const int load_errors = counter.error_count;
+		ERR_PRINT_OFF;
+		copy->set_parameter("gone", Vector3(1, 2, 3));
+		copy->set_parameter("lift", Color(1, 0, 0));
+		ERR_PRINT_ON;
+		CHECK(counter.error_count - load_errors == 2);
+		CHECK(copy->get_parameter("lift") == Variant(5.0));
+
+		// set() is the property path: a warning, which names the node by its path in the tree.
+		SceneTree::get_singleton()->get_root()->add_child(copy);
+		const int warnings_before = counter.count;
+		ERR_PRINT_OFF;
+		copy->set("parameters/gone", Vector3(1, 2, 3));
+		copy->set("parameters/lift", Color(1, 0, 0));
+		MessageQueue::get_singleton()->flush();
+		ERR_PRINT_ON;
+		CHECK(counter.error_count - load_errors == 2);
+		CHECK(counter.count - warnings_before == 1);
+		const String warning = counter.warnings.is_empty() ? String() : counter.warnings[counter.warnings.size() - 1];
+		CHECK(warning.contains("\"" + String(copy->get_path()) + "\""));
+		CHECK(warning.contains("\"gone\", \"lift\""));
+		CHECK(copy->get_parameter("lift") == Variant(5.0));
+		memdelete(copy);
+	}
+
+	// Overrides set before the system wait for it, which keeps those that fit.
+	{
+		WarningCounter counter;
+		VFXInstance3D *bare = memnew(VFXInstance3D);
+		bare->set_autoplay(false);
+		bare->set("parameters/lift", 4.0);
+		bare->set("parameters/gone", 2.0);
+		CHECK(bare->get_parameter("lift") == Variant(4.0));
+		bare->set_system(system);
+		MessageQueue::get_singleton()->flush();
+		CHECK(counter.error_count == 0);
+		CHECK(bare->get_parameter("lift") == Variant(4.0));
+		CHECK(bare->get_parameter("gone") == Variant());
+		memdelete(bare);
+	}
+	MessageQueue::get_singleton()->flush();
 }
 
 TEST_CASE("[SceneTree][VFX] Custom Code reads parameters") {
@@ -2979,7 +3306,7 @@ TEST_CASE("[SceneTree][VFX] Custom Code reads parameters") {
 	CHECK_FALSE(result.code.contains("p_spe;"));
 	CHECK_FALSE(result.code.contains("uniform float p_unused"));
 	// In parameter order, as for bindings.
-	REQUIRE(result.used_parameters.size() == 2);
+	VFX_REQUIRE(result.used_parameters.size() == 2);
 	CHECK(result.used_parameters[0] == StringName("image"));
 	CHECK(result.used_parameters[1] == StringName("speed"));
 	CHECK(result.code.find("uniform sampler2D p_image;") < result.code.find("uniform float p_speed;"));
@@ -2995,11 +3322,11 @@ TEST_CASE("[SceneTree][VFX] Custom Code reads parameters") {
 
 	// An instance writes the values it reads.
 	system->recompile_now();
-	REQUIRE(system->get_emitter_errors(0).is_empty());
+	VFX_REQUIRE(system->get_emitter_errors(0).is_empty());
 	VFXInstance3D *instance = add_instance(system);
 	Ref<ShaderMaterial> material = process_material(instance, 0);
-	REQUIRE(material.is_valid());
-	REQUIRE(material->get_shader().is_valid());
+	VFX_REQUIRE(material.is_valid());
+	VFX_REQUIRE(material->get_shader().is_valid());
 	CHECK(material->get_shader()->get_code().contains("VELOCITY *= p_speed;"));
 	CHECK(material->get_shader_parameter("p_speed") == Variant(2.0));
 	CHECK(material->get_shader_parameter("p_image") == Variant(image));
@@ -3028,11 +3355,11 @@ TEST_CASE("[SceneTree][VFX] Editing a live system keeps instances valid") {
 	instance->set_parameter("lift", 5.0);
 	GPUParticles3D *node_a = instance->get_emitter_node(0);
 	GPUParticles3D *node_b = instance->get_emitter_node(1);
-	REQUIRE(node_a != nullptr);
+	VFX_REQUIRE(node_a != nullptr);
 	CHECK(sub_emitter_node(node_a) == node_b);
 	Ref<ShaderMaterial> material_a = process_material(instance, 0);
 	const Ref<Shader> shader_a = system->get_emitter_shader(0);
-	REQUIRE(shader_a.is_valid());
+	VFX_REQUIRE(shader_a.is_valid());
 
 	// Removing the event target: its node goes, the link is cleared, the source node stays.
 	system->remove_emitter(1);
@@ -3046,7 +3373,7 @@ TEST_CASE("[SceneTree][VFX] Editing a live system keeps instances valid") {
 	a->set_event_target(1);
 	CHECK(internal_child_count(instance) == 2);
 	GPUParticles3D *node_c = instance->get_emitter_node(1);
-	REQUIRE(node_c != nullptr);
+	VFX_REQUIRE(node_c != nullptr);
 	// The target had no source when its node was made, so it did not compile: it is wired once
 	// the recompile gives it a shader.
 	CHECK(node_a->get_sub_emitter().is_empty());
@@ -3078,7 +3405,7 @@ TEST_CASE("[SceneTree][VFX] Editing a live system keeps instances valid") {
 
 	// A new instance still fills that uniform, with the default the shader was compiled with.
 	VFXInstance3D *late = add_instance(system);
-	REQUIRE(process_material(late, 0).is_valid());
+	VFX_REQUIRE(process_material(late, 0).is_valid());
 	CHECK(process_material(late, 0)->get_shader() == shader_a);
 	CHECK(process_material(late, 0)->get_shader_parameter("p_lift") == Variant(1.0));
 	memdelete(late);
@@ -3133,7 +3460,7 @@ TEST_CASE("[SceneTree][VFX] Only valid event links are wired") {
 	GPUParticles3D *node_a = instance->get_emitter_node(0);
 	GPUParticles3D *node_b = instance->get_emitter_node(1);
 	GPUParticles3D *node_c = instance->get_emitter_node(2);
-	REQUIRE(node_a != nullptr);
+	VFX_REQUIRE(node_a != nullptr);
 	CHECK(sub_emitter_node(node_a) == node_b);
 
 	// Onto a Rate emitter: not wired; back onto the Event one: wired again.
@@ -3196,24 +3523,25 @@ TEST_CASE("[SceneTree][VFX] Internal nodes never clash with saved children") {
 
 	Ref<PackedScene> scene;
 	scene.instantiate();
-	REQUIRE(scene->pack(instance) == OK);
+	const Error pack_error = scene->pack(instance);
+	VFX_REQUIRE(pack_error == OK);
 	memdelete(instance);
 
 	// Instantiating sets `system` (which builds the internal nodes) before it adds the saved
 	// children, without checking their names.
 	VFXInstance3D *copy = Object::cast_to<VFXInstance3D>(scene->instantiate());
-	REQUIRE(copy != nullptr);
+	VFX_REQUIRE(copy != nullptr);
 	SceneTree::get_singleton()->get_root()->add_child(copy);
 	CHECK(internal_child_count(copy) == 2);
-	REQUIRE(copy->get_child_count(false) == 3);
+	VFX_REQUIRE(copy->get_child_count(false) == 3);
 	for (int i = 0; i < 3; i++) {
 		CHECK(String(copy->get_child(i, false)->get_name()) == names[i]);
 		CHECK(Object::cast_to<Node3D>(copy->get_node_or_null(NodePath(names[i]))) == copy->get_child(i, false));
 	}
 	GPUParticles3D *node_a = copy->get_emitter_node(0);
 	GPUParticles3D *node_b = copy->get_emitter_node(1);
-	REQUIRE(node_a != nullptr);
-	REQUIRE(node_b != nullptr);
+	VFX_REQUIRE(node_a != nullptr);
+	VFX_REQUIRE(node_b != nullptr);
 	CHECK(sub_emitter_node(node_a) == node_b);
 
 	// Removing the target node leaves the saved children alone.
@@ -3251,9 +3579,9 @@ TEST_CASE("[SceneTree][VFX] Emitter windows") {
 	VFXInstance3D *instance = add_instance(system);
 	GPUParticles3D *node_a = instance->get_emitter_node(0);
 	GPUParticles3D *node_whole = instance->get_emitter_node(1);
-	REQUIRE(node_a != nullptr);
-	REQUIRE(node_whole != nullptr);
-	REQUIRE(sub_emitter_node(node_whole) == instance->get_emitter_node(4));
+	VFX_REQUIRE(node_a != nullptr);
+	VFX_REQUIRE(node_whole != nullptr);
+	VFX_REQUIRE(sub_emitter_node(node_whole) == instance->get_emitter_node(4));
 	// Disabled, burst and event emitters never emit continuously.
 	auto check_never_emitting = [&]() {
 		for (int i = 2; i < 5; i++) {
@@ -3426,7 +3754,7 @@ TEST_CASE("[SceneTree][VFX] An emitter that never compiled spawns nothing") {
 	target->remove_block(VFXBlock::STAGE_UPDATE, 0);
 	CHECK_FALSE(instance->get_emitter_node(0)->is_emitting());
 	MessageQueue::get_singleton()->flush();
-	REQUIRE(process_material(instance, 0)->get_shader().is_valid());
+	VFX_REQUIRE(process_material(instance, 0)->get_shader().is_valid());
 	CHECK(process_material(instance, 0)->get_shader() == system->get_emitter_shader(0));
 	CHECK(process_material(instance, 1)->get_shader().is_valid());
 	CHECK(process_material(instance, 3)->get_shader().is_valid());
@@ -3451,7 +3779,7 @@ TEST_CASE("[SceneTree][VFX] Finished and stop") {
 	system->add_emitter(a);
 	VFXInstance3D *instance = add_instance(system);
 	GPUParticles3D *node = instance->get_emitter_node(0);
-	REQUIRE(node != nullptr);
+	VFX_REQUIRE(node != nullptr);
 	SIGNAL_WATCH(instance, "finished");
 
 	instance->play();
@@ -3490,7 +3818,7 @@ TEST_CASE("[SceneTree][VFX] Finished and stop") {
 	endless->add_emitter(b);
 	VFXInstance3D *other = add_instance(endless);
 	GPUParticles3D *node_b = other->get_emitter_node(0);
-	REQUIRE(node_b != nullptr);
+	VFX_REQUIRE(node_b != nullptr);
 	SIGNAL_WATCH(other, "finished");
 
 	other->play();
@@ -3534,6 +3862,71 @@ TEST_CASE("[SceneTree][VFX] Finished and stop") {
 	memdelete(other);
 }
 
+TEST_CASE("[SceneTree][VFX] Clearing the system ends the effect like stop(true)") {
+	Ref<VFXSystem> system;
+	system.instantiate();
+	system->set_duration(1.0);
+	Ref<VFXEmitter> emitter = make_emitter(VFXEmitter::SPAWN_RATE, 0.5);
+	emitter->set_rate(10.0);
+	system->add_emitter(emitter);
+	VFXInstance3D *instance = add_instance(system);
+	SIGNAL_WATCH(instance, "finished");
+
+	// While playing.
+	instance->play();
+	instance->advance(0.2);
+	VFX_REQUIRE(instance->is_playing());
+	VFX_REQUIRE(instance->is_processing_internal());
+	instance->set_system(Ref<VFXSystem>());
+	CHECK_FALSE(instance->is_playing());
+	CHECK_FALSE(instance->is_processing_internal());
+	CHECK(internal_child_count(instance) == 0);
+	SIGNAL_CHECK("finished", { {} });
+	instance->advance(1.0);
+	SIGNAL_CHECK_FALSE("finished");
+	// A system assigned later does not start by itself.
+	instance->set_system(system);
+	CHECK_FALSE(instance->is_playing());
+	VFX_REQUIRE(instance->get_emitter_node(0) != nullptr);
+	CHECK_FALSE(instance->get_emitter_node(0)->is_emitting());
+	CHECK_FALSE(instance->is_processing_internal());
+
+	// While waiting for the tail.
+	instance->play();
+	instance->advance(0.2);
+	instance->stop();
+	VFX_REQUIRE(instance->is_processing_internal());
+	SIGNAL_CHECK_FALSE("finished");
+	instance->set_system(Ref<VFXSystem>());
+	CHECK_FALSE(instance->is_processing_internal());
+	SIGNAL_CHECK("finished", { {} });
+	instance->advance(1.0);
+	SIGNAL_CHECK_FALSE("finished");
+
+	// Not running: nothing to finish.
+	instance->set_system(system);
+	instance->set_system(Ref<VFXSystem>());
+	SIGNAL_CHECK_FALSE("finished");
+
+	// Another system while playing plays from its start, as before.
+	instance->set_system(system);
+	instance->play();
+	instance->advance(0.3);
+	Ref<VFXSystem> other;
+	other.instantiate();
+	other->set_duration(1.0);
+	Ref<VFXEmitter> other_emitter = make_emitter(VFXEmitter::SPAWN_RATE, 0.5);
+	other_emitter->set_rate(10.0);
+	other->add_emitter(other_emitter);
+	instance->set_system(other);
+	CHECK(instance->is_playing());
+	CHECK(instance->get_time() == 0.0);
+	SIGNAL_CHECK_FALSE("finished");
+
+	SIGNAL_UNWATCH(instance, "finished");
+	memdelete(instance);
+}
+
 TEST_CASE("[SceneTree][VFX] Endless systems finish when their emitters are done") {
 	// The one-shot explosion with the defaults (durations 0): one burst at 0.
 	Ref<VFXSystem> system;
@@ -3575,7 +3968,7 @@ TEST_CASE("[SceneTree][VFX] Endless systems finish when their emitters are done"
 	windowed->add_emitter(rate);
 	VFXInstance3D *other = add_instance(windowed);
 	GPUParticles3D *node = other->get_emitter_node(0);
-	REQUIRE(node != nullptr);
+	VFX_REQUIRE(node != nullptr);
 	SIGNAL_WATCH(other, "finished");
 
 	other->play();
@@ -3629,7 +4022,7 @@ TEST_CASE("[SceneTree][VFX] Timeline follows edits while playing") {
 	system->add_emitter(a);
 	VFXInstance3D *instance = add_instance(system);
 	GPUParticles3D *node_a = instance->get_emitter_node(0);
-	REQUIRE(node_a != nullptr);
+	VFX_REQUIRE(node_a != nullptr);
 	instance->play();
 	instance->advance(1.0);
 	CHECK(node_a->is_emitting());
@@ -3737,6 +4130,242 @@ TEST_CASE("[SceneTree][VFX] Autoplay") {
 	SceneTree::get_singleton()->get_root()->add_child(manual);
 	CHECK_FALSE(manual->is_playing());
 	memdelete(manual);
+}
+
+static void check_same_value(const Variant &p_a, const Variant &p_b, const String &p_path, int p_depth);
+
+// Every stored property of the two objects is the same, and so are those of the resources and
+// arrays they hold.
+static void check_same_stored_properties(const Object *p_a, const Object *p_b, const String &p_path, int p_depth = 0) {
+	INFO(p_path);
+	VFX_REQUIRE(p_a != nullptr);
+	VFX_REQUIRE(p_b != nullptr);
+	VFX_REQUIRE(p_depth < 8);
+	CHECK(p_a->get_class() == p_b->get_class());
+	List<PropertyInfo> list_a;
+	p_a->get_property_list(&list_a);
+	List<PropertyInfo> list_b;
+	p_b->get_property_list(&list_b);
+	PackedStringArray names_a;
+	for (const PropertyInfo &info : list_a) {
+		if (info.usage & PROPERTY_USAGE_STORAGE) {
+			names_a.push_back(info.name);
+		}
+	}
+	PackedStringArray names_b;
+	for (const PropertyInfo &info : list_b) {
+		if (info.usage & PROPERTY_USAGE_STORAGE) {
+			names_b.push_back(info.name);
+		}
+	}
+	CHECK(names_a == names_b);
+	for (const String &name : names_a) {
+		check_same_value(p_a->get(name), p_b->get(name), p_path + "/" + name, p_depth + 1);
+	}
+}
+
+static void check_same_value(const Variant &p_a, const Variant &p_b, const String &p_path, int p_depth) {
+	INFO(p_path);
+	CHECK(p_a.get_type() == p_b.get_type());
+	if (p_a.get_type() != p_b.get_type()) {
+		return;
+	}
+	if (p_a.get_type() == Variant::OBJECT) {
+		const Object *a = p_a.get_validated_object();
+		const Object *b = p_b.get_validated_object();
+		CHECK((a == nullptr) == (b == nullptr));
+		if (a && b) {
+			check_same_stored_properties(a, b, p_path, p_depth);
+		}
+	} else if (p_a.get_type() == Variant::ARRAY) {
+		const Array a = p_a;
+		const Array b = p_b;
+		VFX_REQUIRE(a.size() == b.size());
+		for (int i = 0; i < a.size(); i++) {
+			check_same_value(a[i], b[i], p_path + "[" + itos(i) + "]", p_depth + 1);
+		}
+	} else {
+		CHECK_MESSAGE(p_a == p_b, (p_a.stringify() + " != " + p_b.stringify()));
+	}
+}
+
+TEST_CASE("[SceneTree][VFX] A system saved as .tres loads back the same") {
+	Ref<VFXSystem> system;
+	system.instantiate();
+	system->set_duration(3.0);
+	system->set_loop(true);
+	system->add_parameter("speed", VFXSystem::PARAM_FLOAT, 4.0);
+	system->add_parameter("tint", VFXSystem::PARAM_COLOR, Color(1, 0.5, 0.25));
+
+	// Sparks: bursts, a bound velocity, a gradient, a curve and a billboard flipbook. Its events
+	// spawn the smoke.
+	Ref<VFXEmitter> sparks;
+	sparks.instantiate();
+	sparks->set_emitter_name("Sparks");
+	sparks->set_capacity(64);
+	sparks->set_lifetime(1.5);
+	sparks->set_local_coords(true);
+	sparks->set_start_delay(0.25);
+	sparks->set_spawn_mode(VFXEmitter::SPAWN_BURST);
+	sparks->add_burst(0.5, 8);
+	sparks->add_burst(0.0, 20);
+	Ref<VFXBlockPositionShape> shape;
+	shape.instantiate();
+	shape->set_shape(VFXBlockPositionShape::SHAPE_SPHERE);
+	shape->set_radius(0.75);
+	shape->set_surface_only(true);
+	sparks->add_block(VFXBlock::STAGE_INIT, shape);
+	Ref<VFXBlockVelocity> velocity;
+	velocity.instantiate();
+	velocity->set_mode(VFXBlockVelocity::MODE_CONE);
+	velocity->set_direction(Vector3(0, 1, 0.5));
+	velocity->set_spread_degrees(30.0);
+	velocity->set_speed_min(2.0);
+	velocity->bind_property("speed_max", "speed");
+	sparks->add_block(VFXBlock::STAGE_INIT, velocity);
+	Ref<Gradient> gradient;
+	gradient.instantiate();
+	gradient->set_color(0, Color(1, 0.8, 0.2));
+	gradient->add_point(0.5, Color(1, 0.2, 0.1));
+	Ref<VFXBlockColor> color;
+	color.instantiate();
+	color->set_gradient(gradient);
+	sparks->add_block(VFXBlock::STAGE_INIT, color);
+	Ref<VFXBlockForce> force;
+	force.instantiate();
+	force->set_force(Vector3(0, -9.8, 0));
+	sparks->add_block(VFXBlock::STAGE_UPDATE, force);
+	Ref<VFXBlockSizeOverLife> size_over_life;
+	size_over_life.instantiate();
+	size_over_life->set_curve(make_curve());
+	sparks->add_block(VFXBlock::STAGE_UPDATE, size_over_life);
+	Ref<VFXBlockCollide> collide;
+	collide.instantiate();
+	collide->set_response(VFXBlockCollide::RESPONSE_SLIDE);
+	collide->set_enabled(false);
+	sparks->add_block(VFXBlock::STAGE_UPDATE, collide);
+	Ref<VFXOutputBillboard> billboard;
+	billboard.instantiate();
+	billboard->set_h_frames(4);
+	billboard->set_v_frames(2);
+	billboard->set_flipbook_fps(12.0);
+	billboard->set_flipbook_loop(true);
+	billboard->set_blend_mode(BaseMaterial3D::BLEND_MODE_ADD);
+	billboard->set_unshaded(false);
+	billboard->set_emission_multiplier(2.5);
+	sparks->set_output(billboard);
+	sparks->set_meta("_vfx_graph_position", Vector2(40, 80));
+	system->add_emitter(sparks);
+
+	Ref<VFXEmitter> smoke;
+	smoke.instantiate();
+	smoke->set_emitter_name("Smoke");
+	smoke->set_spawn_mode(VFXEmitter::SPAWN_EVENT);
+	smoke->set_lifetime(2.0);
+	Ref<VFXBlockLifetime> lifetime;
+	lifetime.instantiate();
+	lifetime->set_min(1.0);
+	lifetime->set_max(2.0);
+	smoke->add_block(VFXBlock::STAGE_INIT, lifetime);
+	Ref<VFXBlockColor> tint;
+	tint.instantiate();
+	tint->bind_property("color", "tint");
+	smoke->add_block(VFXBlock::STAGE_INIT, tint);
+	Ref<VFXBlockDrag> drag;
+	drag.instantiate();
+	drag->set_coefficient(0.5);
+	smoke->add_block(VFXBlock::STAGE_UPDATE, drag);
+	Ref<VFXOutputBillboard> smoke_output;
+	smoke_output.instantiate();
+	smoke->set_output(smoke_output);
+	smoke->set_meta("_vfx_graph_position", Vector2(400, 80));
+	system->add_emitter(smoke);
+
+	sparks->set_event_target(1);
+	sparks->set_event_trigger(VFXEmitter::EVENT_INTERVAL);
+	sparks->set_event_count(2);
+	sparks->set_event_interval(0.25);
+
+	String code[2];
+	for (int i = 0; i < 2; i++) {
+		const VFXCompileResult result = VFXCompiler::compile(system, i);
+		CHECK(result.errors.is_empty());
+		CHECK(is_valid_shader(result.code));
+		code[i] = result.code;
+	}
+
+	const String path = TestUtils::get_temp_path("vfx_round_trip.tres");
+	const Error save_error = ResourceSaver::save(system, path);
+	VFX_REQUIRE(save_error == OK);
+	Ref<VFXSystem> loaded = ResourceLoader::load(path, "", ResourceFormatLoader::CACHE_MODE_IGNORE);
+	VFX_REQUIRE(loaded.is_valid());
+	CHECK(DirAccess::remove_absolute(path) == OK);
+	CHECK(loaded != system);
+
+	VFX_REQUIRE(loaded->get_emitter_count() == 2);
+	CHECK(loaded->get_duration() == 3.0);
+	CHECK(loaded->is_loop());
+	VFX_REQUIRE(loaded->get_parameter_count() == 2);
+	CHECK(loaded->get_parameter_name(0) == StringName("speed"));
+	CHECK(loaded->get_parameter_type(0) == VFXSystem::PARAM_FLOAT);
+	CHECK(loaded->get_parameter_default(0) == Variant(4.0));
+	CHECK(loaded->get_parameter_name(1) == StringName("tint"));
+	CHECK(loaded->get_parameter_default(1) == Variant(Color(1, 0.5, 0.25)));
+
+	const Ref<VFXEmitter> loaded_sparks = loaded->get_emitter(0);
+	const Ref<VFXEmitter> loaded_smoke = loaded->get_emitter(1);
+	VFX_REQUIRE(loaded_sparks.is_valid());
+	VFX_REQUIRE(loaded_smoke.is_valid());
+	CHECK(loaded_sparks != sparks);
+	CHECK(loaded_sparks->get_emitter_name() == "Sparks");
+	CHECK(loaded_sparks->get_spawn_mode() == VFXEmitter::SPAWN_BURST);
+	// Bursts keep their list order.
+	CHECK(loaded_sparks->get_bursts() == sparks->get_bursts());
+	VFX_REQUIRE(loaded_sparks->get_burst_count() == 2);
+	CHECK(loaded_sparks->get_burst_time(0) == 0.0);
+	CHECK(loaded_sparks->get_burst_amount(0) == 20);
+	CHECK(loaded_sparks->get_event_target() == 1);
+	CHECK(loaded_sparks->get_event_trigger() == VFXEmitter::EVENT_INTERVAL);
+	CHECK(loaded_sparks->get_event_count() == 2);
+	CHECK(loaded_sparks->get_event_interval() == 0.25);
+	CHECK(loaded_sparks->get_meta("_vfx_graph_position", Variant()) == Variant(Vector2(40, 80)));
+	CHECK(loaded_smoke->get_meta("_vfx_graph_position", Variant()) == Variant(Vector2(400, 80)));
+	VFX_REQUIRE(loaded_sparks->get_blocks(VFXBlock::STAGE_INIT).size() == 3);
+	VFX_REQUIRE(loaded_sparks->get_blocks(VFXBlock::STAGE_UPDATE).size() == 3);
+	VFX_REQUIRE(loaded_smoke->get_blocks(VFXBlock::STAGE_INIT).size() == 2);
+	const Ref<VFXBlockVelocity> loaded_velocity = loaded_sparks->get_blocks(VFXBlock::STAGE_INIT)[1];
+	VFX_REQUIRE(loaded_velocity.is_valid());
+	CHECK(loaded_velocity->get_binding("speed_max") == StringName("speed"));
+	CHECK(loaded_velocity->get_bindings() == velocity->get_bindings());
+	const Ref<VFXBlockColor> loaded_tint = loaded_smoke->get_blocks(VFXBlock::STAGE_INIT)[1];
+	VFX_REQUIRE(loaded_tint.is_valid());
+	CHECK(loaded_tint->get_binding("color") == StringName("tint"));
+	const Ref<VFXBlockColor> loaded_color = loaded_sparks->get_blocks(VFXBlock::STAGE_INIT)[2];
+	VFX_REQUIRE(loaded_color.is_valid());
+	VFX_REQUIRE(loaded_color->get_gradient().is_valid());
+	CHECK(loaded_color->get_gradient() != gradient);
+	CHECK(loaded_color->get_gradient()->get_point_count() == 3);
+	const Ref<VFXBlockSizeOverLife> loaded_size = loaded_sparks->get_blocks(VFXBlock::STAGE_UPDATE)[1];
+	VFX_REQUIRE(loaded_size.is_valid());
+	VFX_REQUIRE(loaded_size->get_curve().is_valid());
+	CHECK(loaded_size->get_curve()->get_point_count() == 2);
+	CHECK_FALSE(loaded_sparks->get_blocks(VFXBlock::STAGE_UPDATE)[2]->is_enabled());
+	const Ref<VFXOutputBillboard> loaded_billboard = loaded_sparks->get_output();
+	VFX_REQUIRE(loaded_billboard.is_valid());
+	CHECK(loaded_billboard->get_flipbook_fps() == 12.0);
+	CHECK(loaded_billboard->get_blend_mode() == BaseMaterial3D::BLEND_MODE_ADD);
+
+	// Everything else that is stored, down to the gradient and curve points.
+	check_same_stored_properties(system.ptr(), loaded.ptr(), "system");
+
+	// The loaded system compiles to the same code, byte for byte.
+	for (int i = 0; i < 2; i++) {
+		const VFXCompileResult result = VFXCompiler::compile(loaded, i);
+		CHECK(result.errors.is_empty());
+		CHECK(result.code == code[i]);
+	}
+	// The deferred compiles of both systems.
+	MessageQueue::get_singleton()->flush();
 }
 
 } // namespace TestVFX

@@ -649,6 +649,14 @@ VFXCompileResult VFXCompiler::compile_emitter(const VFXSystem *p_system, int p_e
 		}
 	}
 	const VFXEmitter::EventTrigger trigger = emitter->get_event_trigger();
+	// An on-collision event fires when a contact begins: the particle remembers whether it was in
+	// contact last frame. Declared after everything else, so the blocks' attributes keep their
+	// places; it counts toward the 24 floats like any custom attribute.
+	String was_colliding;
+	if (has_event && trigger == VFXEmitter::EVENT_ON_COLLISION) {
+		builder.declare_attribute(VFXCodeBuilder::WAS_COLLIDING, Variant::FLOAT);
+		was_colliding = builder.attribute(VFXCodeBuilder::WAS_COLLIDING);
+	}
 
 	String code = "shader_type particles;\n\n";
 	const String uniforms = builder._uniforms();
@@ -734,7 +742,10 @@ VFXCompileResult VFXCompiler::compile_emitter(const VFXSystem *p_system, int p_e
 	code += "\t\tTRANSFORM[2].xyz = (vfx_z > 0.000001 ? TRANSFORM[2].xyz / vfx_z : vec3(0.0, 0.0, 1.0)) * vfx_scale;\n";
 	code += "\t}\n";
 	if (has_event && trigger == VFXEmitter::EVENT_ON_COLLISION) {
-		code += "\tif (COLLIDED) {\n" + events + "\t}\n";
+		// Not again on the next frames of the same contact (a particle resting on a collider
+		// collides every frame); again after it has left the collider and hits it once more.
+		code += "\tif (COLLIDED && " + was_colliding + " < 0.5) {\n" + events + "\t}\n";
+		code += "\t" + was_colliding + " = COLLIDED ? 1.0 : 0.0;\n";
 	}
 	if (has_event && trigger == VFXEmitter::EVENT_INTERVAL) {
 		// Fires once per interval boundary crossed during this frame.

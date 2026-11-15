@@ -49,6 +49,9 @@ class VFXCodeBuilder {
 public:
 	static constexpr int USERDATA_SLOTS = 6;
 	static constexpr int SLOT_FLOATS = 4;
+	// The float custom attribute in which an emitter with an on-collision event remembers whether
+	// the particle was in contact last frame. Reserved: no block may declare it.
+	static constexpr const char *WAS_COLLIDING = "was_colliding";
 
 private:
 	struct Attribute {

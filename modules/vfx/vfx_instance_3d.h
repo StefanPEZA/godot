@@ -75,6 +75,9 @@ class VFXInstance3D : public Node3D {
 	HashMap<StringName, Ref<Texture2D>> parameter_textures;
 	// The parameters as the Inspector last listed them, to know when the list changes.
 	LocalVector<Pair<StringName, VFXSystem::ParameterType>> listed_parameters;
+	// Values set through `parameters/<name>` that did not fit the system (typically saved
+	// overrides of a scene being loaded), named in one deferred warning.
+	LocalVector<StringName> dropped_overrides;
 
 	// The timeline. While `playing`, `time` is the effect time in the current cycle and emitters
 	// emit in their windows. When emission ends (stop(), or the end of a system that does not
@@ -148,6 +151,8 @@ class VFXInstance3D : public Node3D {
 	void _prune_overrides();
 	void _prune_parameter_textures();
 	void _update_listed_parameters();
+	// Warns once about `dropped_overrides`, deferred so a scene being loaded has named the node.
+	void _warn_dropped_overrides();
 
 protected:
 	void _notification(int p_what);

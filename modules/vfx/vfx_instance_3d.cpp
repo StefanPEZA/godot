@@ -155,11 +155,20 @@ void VFXInstance3D::set_system(const Ref<VFXSystem> &p_system) {
 		system->connect_changed(callable_mp(this, &VFXInstance3D::_system_changed));
 		system->connect(SNAME("shaders_changed"), callable_mp(this, &VFXInstance3D::_shaders_changed));
 	}
-	if (playing) {
+	// No system: its particles went with the nodes, so the effect ends as with stop(true).
+	const bool finish = system.is_null() && (playing || tail_pending);
+	if (system.is_null()) {
+		playing = false;
+		tail_pending = false;
+	} else if (playing) {
 		// Another effect: it plays from its start.
 		_start_timeline();
 	}
 	_system_changed();
+	// Last: a handler may assign a system and play again.
+	if (finish) {
+		emit_signal(SNAME("finished"));
+	}
 }
 
 Ref<VFXSystem> VFXInstance3D::get_system() const {
@@ -600,8 +609,48 @@ bool VFXInstance3D::_set(const StringName &p_name, const Variant &p_value) {
 	if (parameter == StringName()) {
 		return false;
 	}
+	// This is how a scene loads its saved overrides (after `system`, which comes first in the
+	// property list), and also how set(), animation tracks, tweens and undo reach them. A value
+	// for a parameter that has since been removed, renamed or retyped is dropped with a warning:
+	// an error would come back on every load of a scene that saved one.
+	if (system.is_valid()) {
+		const int index = system->find_parameter(parameter);
+		Variant value;
+		if (index == -1 || !coerce_parameter_value(system->get_parameter_type(index), p_value, value)) {
+			if (dropped_overrides.is_empty()) {
+				callable_mp(this, &VFXInstance3D::_warn_dropped_overrides).call_deferred();
+			}
+			if (!dropped_overrides.has(parameter)) {
+				dropped_overrides.push_back(parameter);
+			}
+			return true;
+		}
+	}
 	set_parameter(parameter, p_value);
 	return true;
+}
+
+void VFXInstance3D::_warn_dropped_overrides() {
+	if (dropped_overrides.is_empty()) {
+		return;
+	}
+	PackedStringArray names;
+	for (const StringName &name : dropped_overrides) {
+		names.push_back("\"" + String(name) + "\"");
+	}
+	dropped_overrides.clear();
+	// The node's path in the tree, or from the top of the branch it is in (a scene being loaded).
+	String node_path;
+	if (is_inside_tree()) {
+		node_path = String(get_path());
+	} else {
+		const Node *top = this;
+		while (top->get_parent()) {
+			top = top->get_parent();
+		}
+		node_path = top == this ? String(get_name()) : String(top->get_name()) + "/" + String(top->get_path_to(this));
+	}
+	WARN_PRINT(vformat("VFXInstance3D \"%s\": dropped the values given for parameters its VFX system does not have, or whose type does not take them: %s.", node_path, String(", ").join(names)));
 }
 
 bool VFXInstance3D::_get(const StringName &p_name, Variant &r_ret) const {

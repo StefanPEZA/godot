@@ -197,8 +197,9 @@ void VFXOutputBillboard::generate(VFXCodeBuilder &p_builder) const {
 	const String age = p_builder.attribute("age");
 	const String anim = p_builder.attribute("anim");
 	if (flipbook_fps <= 0.0) {
-		// Stretched over the particle's life.
-		p_builder.line(anim + " = " + age + ";");
+		// Stretched over the particle's life. The age reaches 1 on the death frame, which a looping
+		// material would show as frame 0: the phase stays below 1, on the last frame.
+		p_builder.line(anim + " = min(" + age + ", 0.99999);");
 		return;
 	}
 	// Elapsed seconds times frames per second, as a fraction of the frames of the sheet. The

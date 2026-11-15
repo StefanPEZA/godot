@@ -5,7 +5,7 @@
 	</brief_description>
 	<description>
 		Responds to the collisions the engine detects between particles and [GPUParticlesCollision3D] nodes in the scene, see [enum Response]. Without such nodes nothing collides. The effect is modelled on the rigid collision of [ParticleProcessMaterial]: a colliding particle is pushed out of the collider and loses the velocity component into it.
-		Whatever the response, an [constant VFXEmitter.EVENT_ON_COLLISION] event of the emitter fires for each collision. This includes the [constant RESPONSE_KILL] response: the particle is deactivated but the event is still sent, because the emitter's code writes it after the Update blocks.
+		Whatever the response, an [constant VFXEmitter.EVENT_ON_COLLISION] event of the emitter fires once for each contact, on the frame it begins: a particle that slides or rests on a collider does not fire it again every frame. This includes the [constant RESPONSE_KILL] response: the particle is deactivated but the event is still sent, because the emitter's code writes it after the Update blocks.
 	</description>
 	<tutorials>
 	</tutorials>
@@ -28,7 +28,7 @@
 			The particle is pushed out of the collider and the velocity component into it is removed, so it slides along the surface; [member friction] slows it.
 		</constant>
 		<constant name="RESPONSE_KILL" value="2" enum="Response">
-			The particle is deactivated. An on-collision event still fires.
+			The particle is deactivated. An on-collision event still fires, on the frame of the contact.
 		</constant>
 	</constants>
 </class>

@@ -563,9 +563,22 @@ Variant::Type VFXBlockSetAttribute::_variant_type(Type p_type) {
 	}
 }
 
-Variant VFXBlockSetAttribute::_convert(const Variant &p_value, Type p_type) {
-	// The components of whatever came in; the rest are 0.
-	double c[4] = {};
+int VFXBlockSetAttribute::_component_count(Type p_type) {
+	switch (p_type) {
+		case TYPE_VECTOR2:
+			return 2;
+		case TYPE_VECTOR3:
+			return 3;
+		case TYPE_VECTOR4:
+			return 4;
+		default:
+			return 1;
+	}
+}
+
+void VFXBlockSetAttribute::_components_of(const Variant &p_value, double r_components[4]) {
+	double *c = r_components;
+	c[0] = c[1] = c[2] = c[3] = 0.0;
 	switch (p_value.get_type()) {
 		case Variant::BOOL:
 		case Variant::INT:
@@ -600,16 +613,6 @@ Variant VFXBlockSetAttribute::_convert(const Variant &p_value, Type p_type) {
 		default:
 			break;
 	}
-	switch (p_type) {
-		case TYPE_VECTOR2:
-			return Vector2(c[0], c[1]);
-		case TYPE_VECTOR3:
-			return Vector3(c[0], c[1], c[2]);
-		case TYPE_VECTOR4:
-			return Vector4(c[0], c[1], c[2], c[3]);
-		default:
-			return c[0];
-	}
 }
 
 void VFXBlockSetAttribute::set_attribute_name(const StringName &p_attribute_name) {
@@ -629,8 +632,8 @@ void VFXBlockSetAttribute::set_type(Type p_type) {
 	if (type == p_type) {
 		return;
 	}
+	// The components stay as they are: `value` shows more or fewer of them.
 	type = p_type;
-	value = _convert(value, type);
 	// `value` changes its type with it.
 	notify_property_list_changed();
 	emit_changed();
@@ -641,16 +644,34 @@ VFXBlockSetAttribute::Type VFXBlockSetAttribute::get_type() const {
 }
 
 void VFXBlockSetAttribute::set_value(const Variant &p_value) {
-	const Variant converted = _convert(p_value, type);
-	if (value == converted) {
+	// Only the components the type shows: those it hides are kept for a change of type back.
+	double incoming[4];
+	_components_of(p_value, incoming);
+	bool same = true;
+	for (int i = 0; i < _component_count(type); i++) {
+		same = same && components[i] == incoming[i];
+	}
+	if (same) {
 		return;
 	}
-	value = converted;
+	for (int i = 0; i < _component_count(type); i++) {
+		components[i] = incoming[i];
+	}
 	emit_changed();
 }
 
 Variant VFXBlockSetAttribute::get_value() const {
-	return value;
+	const double *c = components;
+	switch (type) {
+		case TYPE_VECTOR2:
+			return Vector2(c[0], c[1]);
+		case TYPE_VECTOR3:
+			return Vector3(c[0], c[1], c[2]);
+		case TYPE_VECTOR4:
+			return Vector4(c[0], c[1], c[2], c[3]);
+		default:
+			return c[0];
+	}
 }
 
 String VFXBlockSetAttribute::get_block_name() const {
@@ -666,7 +687,7 @@ void VFXBlockSetAttribute::generate(VFXCodeBuilder &p_builder, Stage p_stage) co
 		p_builder.error("An attribute needs a name.");
 		return;
 	}
-	if (attribute_name == StringName("base_color") || attribute_name == StringName("base_size")) {
+	if (attribute_name == StringName("base_color") || attribute_name == StringName("base_size") || attribute_name == StringName(VFXCodeBuilder::WAS_COLLIDING)) {
 		p_builder.error(vformat("The attribute name %s is reserved.", attribute_name));
 		return;
 	}

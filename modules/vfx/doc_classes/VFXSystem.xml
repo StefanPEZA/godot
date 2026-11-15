@@ -12,7 +12,7 @@
 		[b]Engine limits.[/b] The effect is played by the engine's particle renderer, which sets these limits:
 		- [b]One spawn mode per emitter.[/b] The renderer stops continuous emission on a particle system as soon as particles are injected into it. An effect that needs a steady stream and a burst uses two emitters.
 		- [b]One event target per emitter.[/b] An emitter can spawn particles in only one other emitter, and an emitter can be the target of only one emitter.
-		- [b]24 floats of custom attributes per emitter.[/b] Custom attributes are packed into the engine's [code]USERDATA1[/code] to [code]USERDATA6[/code] (four floats each, first fit, a value never straddles two slots). The particle size takes one of the 24 floats. Exceeding the limit is the error [code]Custom attributes exceed 24 floats.[/code].
+		- [b]24 floats of custom attributes per emitter.[/b] Custom attributes are packed into the engine's [code]USERDATA1[/code] to [code]USERDATA6[/code] (four floats each, first fit, a value never straddles two slots). The particle size takes one of the 24 floats, and an on-collision event ([constant VFXEmitter.EVENT_ON_COLLISION]) with a target another. Exceeding the limit is the error [code]Custom attributes exceed 24 floats.[/code].
 		- [b]Only the colour and four floats reach the draw shader.[/b] A material that draws the particles sees the particle colour and the four [code]CUSTOM[/code] floats: [code]CUSTOM.x[/code] is the angle in radians, [code]CUSTOM.y[/code] the age as a fraction of the lifetime, [code]CUSTOM.z[/code] the flipbook phase and [code]CUSTOM.w[/code] the lifetime in seconds. Custom attributes are not visible to a draw shader.
 	</description>
 	<tutorials>

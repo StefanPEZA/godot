@@ -1047,6 +1047,11 @@ void VFXEditor::edit(const Ref<VFXSystem> &p_system, VFXInstance3D *p_instance) 
 
 void VFXEditor::_set_system(const Ref<VFXSystem> &p_system) {
 	if (system != p_system) {
+		if (_get_instance() && preview_wanted) {
+			// The live instance has another system, or one again after none (clearing it ended the
+			// effect): it plays on, unless the user stopped it.
+			instance_autoplay_pending = true;
+		}
 		const Callable on_changed = callable_mp(this, &VFXEditor::_system_changed);
 		const Callable on_shaders_changed = callable_mp(this, &VFXEditor::_shaders_changed);
 		if (system.is_valid()) {

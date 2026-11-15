@@ -262,8 +262,9 @@ public:
 // Writes `value` to the custom (or fixed) attribute `attribute_name` in start() or process().
 // `type` decides how the attribute is declared; `value` is a Variant of the matching type
 // (float, Vector2, Vector3 or Vector4) and can be bound to a parameter like any property.
-// Changing `type` keeps the components that still fit. The names `base_color` and `base_size`
-// belong to the over-life blocks.
+// The block keeps all four components whatever `type` is, and `value` shows the first ones: a
+// change of `type` and back (an undo) gives the value back unchanged. The names `base_color` and
+// `base_size` belong to the over-life blocks, `was_colliding` to the compiler.
 class VFXBlockSetAttribute : public VFXBlock {
 	GDCLASS(VFXBlockSetAttribute, VFXBlock);
 
@@ -278,10 +279,13 @@ public:
 private:
 	StringName attribute_name;
 	Type type = TYPE_FLOAT;
-	Variant value = 0.0;
+	// Doubles, so a float value keeps its precision.
+	double components[4] = {};
 
 	static Variant::Type _variant_type(Type p_type);
-	static Variant _convert(const Variant &p_value, Type p_type);
+	static int _component_count(Type p_type);
+	// The components of a number or vector; the missing ones are 0.
+	static void _components_of(const Variant &p_value, double r_components[4]);
 
 protected:
 	static void _bind_methods();
