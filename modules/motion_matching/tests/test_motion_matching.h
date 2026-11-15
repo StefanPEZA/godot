@@ -117,8 +117,8 @@ TEST_CASE("[MotionMatching] Database defaults and layout") {
 	CHECK(db->get_trajectory_times()[1] == doctest::Approx(0.67f));
 	CHECK(db->get_trajectory_times()[2] == doctest::Approx(1.0f));
 	CHECK(db->get_sample_rate() == doctest::Approx(30.0f));
-	CHECK(db->get_bone_position_weight() == doctest::Approx(1.0f));
-	CHECK(db->get_bone_velocity_weight() == doctest::Approx(1.0f));
+	CHECK(db->get_bone_position_weight() == doctest::Approx(0.5f));
+	CHECK(db->get_bone_velocity_weight() == doctest::Approx(0.5f));
 	CHECK(db->get_trajectory_position_weight() == doctest::Approx(1.0f));
 	CHECK(db->get_trajectory_facing_weight() == doctest::Approx(1.5f));
 
@@ -401,10 +401,14 @@ TEST_CASE("[MotionMatching] Baked data survives save and load") {
 //   FootL and FootR (children of Hips, rest origins (0.2, -1, 0) and (-0.2, -1, 0));
 // - an AnimationTree "AnimationTree" with root_motion_track "Skeleton:Root" and one library
 //   (the default one, so the clips are named without a prefix) holding, keyed at 30 Hz:
-//   idle (loops, 1 s): Hips y = 1 + 0.02 sin(2 pi t), the root stays at rest.
+//   idle (loops, 1 s): everything at rest (only a constant root position key).
 //   walk_fwd (loops, 1 s): root at (0, 0, 1.5 t), FootL z = 0.3 sin(2 pi t), FootR z = -0.3 sin(2 pi t).
 //   walk_right (loops, 1 s): root at (1.5 t, 0, 0), FootL x = 0.2 + 0.3 sin(2 pi t), FootR x = -0.2 - 0.3 sin(2 pi t).
 //   stop (does not loop, 1.5 s): root at (0, 0, 1.5 t - 0.5 t^2).
+//   start_fwd (does not loop, 1.5 s): root at (0, 0, d(t)), FootL z = 0.3 min(t, 1) sin(2 pi t),
+//     FootR z = -0.3 min(t, 1) sin(2 pi t), where d(t) = 0.75 t^2 up to t = 1 and 0.75 + 1.5 (t - 1) after.
+//   start_right (does not loop, 1.5 s): root at (d(t), 0, 0), FootL x = 0.2 + 0.3 min(t, 1) sin(2 pi t),
+//     FootR x = -0.2 - 0.3 min(t, 1) sin(2 pi t).
 // Every clip has a key at t = length. The tree has no tree_root. The Node3D and its children are
 // deleted when the TestCharacter is destroyed, so a test may build several characters.
 struct TestCharacter {
@@ -473,7 +477,7 @@ static TestCharacter make_character() {
 	character.library.instantiate();
 
 	Ref<Animation> idle = _make_clip(1.0, Animation::LOOP_LINEAR);
-	_add_bone_position_track(idle, "Hips", [](double t) { return Vector3(0, 1 + 0.02 * Math::sin(Math::TAU * t), 0); });
+	_add_bone_position_track(idle, "Root", [](double) { return Vector3(); });
 	character.library->add_animation("idle", idle);
 
 	Ref<Animation> walk_fwd = _make_clip(1.0, Animation::LOOP_LINEAR);
@@ -492,6 +496,22 @@ static TestCharacter make_character() {
 	_add_bone_position_track(stop, "Root", [](double t) { return Vector3(0, 0, 1.5 * t - 0.5 * t * t); });
 	character.library->add_animation("stop", stop);
 
+	// The distance travelled by the start clips: accelerates to 1.5 m/s in 1 s, then keeps that speed.
+	auto start_distance = [](double t) { return t <= 1.0 ? 0.75 * t * t : 0.75 + 1.5 * (t - 1.0); };
+	auto start_swing = [](double t) { return 0.3 * MIN(t, 1.0) * Math::sin(Math::TAU * t); };
+
+	Ref<Animation> start_fwd = _make_clip(1.5, Animation::LOOP_NONE);
+	_add_bone_position_track(start_fwd, "Root", [&](double t) { return Vector3(0, 0, start_distance(t)); });
+	_add_bone_position_track(start_fwd, "FootL", [&](double t) { return Vector3(0.2, -1, start_swing(t)); });
+	_add_bone_position_track(start_fwd, "FootR", [&](double t) { return Vector3(-0.2, -1, -start_swing(t)); });
+	character.library->add_animation("start_fwd", start_fwd);
+
+	Ref<Animation> start_right = _make_clip(1.5, Animation::LOOP_NONE);
+	_add_bone_position_track(start_right, "Root", [&](double t) { return Vector3(start_distance(t), 0, 0); });
+	_add_bone_position_track(start_right, "FootL", [&](double t) { return Vector3(0.2 + start_swing(t), -1, 0); });
+	_add_bone_position_track(start_right, "FootR", [&](double t) { return Vector3(-0.2 - start_swing(t), -1, 0); });
+	character.library->add_animation("start_right", start_right);
+
 	character.tree = memnew(AnimationTree);
 	character.tree->set_name("AnimationTree");
 	character.tree->add_animation_library("", character.library);
@@ -502,9 +522,11 @@ static TestCharacter make_character() {
 	return character;
 }
 
-// The database of the test character: the four clips, feature bones FootL, FootR and Hips, and the
-// default trajectory times (0.33, 0.67, 1.0 s): 18 bone columns and 30 columns in all.
-static Ref<MotionMatchingDatabase> make_character_database() {
+// The database of the test character: the four clips idle, walk_fwd, walk_right and stop (plus
+// start_fwd and start_right, in that order, when p_with_start_clips), feature bones FootL, FootR
+// and Hips, and the default trajectory times (0.33, 0.67, 1.0 s): 18 bone columns and 30 columns
+// in all.
+static Ref<MotionMatchingDatabase> make_character_database(bool p_with_start_clips = false) {
 	Ref<MotionMatchingDatabase> db;
 	db.instantiate();
 	TypedArray<StringName> animations;
@@ -512,6 +534,10 @@ static Ref<MotionMatchingDatabase> make_character_database() {
 	animations.push_back(StringName("walk_fwd"));
 	animations.push_back(StringName("walk_right"));
 	animations.push_back(StringName("stop"));
+	if (p_with_start_clips) {
+		animations.push_back(StringName("start_fwd"));
+		animations.push_back(StringName("start_right"));
+	}
 	db->set_animations(animations);
 	PackedStringArray bones;
 	bones.push_back("FootL");
@@ -551,6 +577,23 @@ TEST_CASE("[MotionMatching][SceneTree] Bake: frames and clips") {
 	CHECK(db->get_frame_features(0).size() == 30);
 	CHECK(db->matches(character.tree));
 	CHECK_FALSE(db->matches(nullptr));
+}
+
+TEST_CASE("[MotionMatching][SceneTree] Bake: the start clips") {
+	TestCharacter character = make_character();
+	Ref<MotionMatchingDatabase> db = make_character_database(true);
+	CHECK(db->bake(character.tree) == OK);
+	CHECK(db->get_bake_errors().is_empty());
+	REQUIRE(db->get_clip_count() == 6);
+	CHECK(db->get_clip(4).name == StringName("start_fwd"));
+	CHECK(db->get_clip(4).first_frame == 136);
+	CHECK(db->get_clip(4).frame_count == 46);
+	CHECK_FALSE(db->get_clip(4).loop);
+	CHECK(db->get_clip(4).length == doctest::Approx(1.5));
+	CHECK(db->get_clip(5).name == StringName("start_right"));
+	CHECK(db->get_clip(5).first_frame == 182);
+	CHECK(db->get_clip(5).frame_count == 46);
+	CHECK(db->get_frame_count() == 228);
 }
 
 // The 30 de-normalised features of p_frame. REQUIRE does not stop a test in this build, so a
@@ -626,7 +669,7 @@ TEST_CASE("[MotionMatching][SceneTree] Bake: features") {
 		}
 	}
 
-	// A database with only "idle" (every trajectory column constant, so zero standard deviation)
+	// A database with only "idle" (every trajectory and foot column constant, so zero standard deviation)
 	// bakes OK and every value of every get_frame_row() is finite.
 	Ref<MotionMatchingDatabase> idle_db = make_character_database();
 	TypedArray<StringName> only_idle;
@@ -766,10 +809,10 @@ TEST_CASE("[MotionMatching][SceneTree] Fingerprint") {
 				db->set_sample_rate(p_apply ? 24.0f : 30.0f);
 				return "sample_rate";
 			case 1:
-				db->set_bone_position_weight(p_apply ? 2.0f : 1.0f);
+				db->set_bone_position_weight(p_apply ? 2.0f : 0.5f);
 				return "bone_position_weight";
 			case 2:
-				db->set_bone_velocity_weight(p_apply ? 2.0f : 1.0f);
+				db->set_bone_velocity_weight(p_apply ? 2.0f : 0.5f);
 				return "bone_velocity_weight";
 			case 3:
 				db->set_trajectory_position_weight(p_apply ? 2.0f : 1.0f);

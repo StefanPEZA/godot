@@ -69,8 +69,8 @@ private:
 	PackedStringArray feature_bones;
 	PackedFloat32Array trajectory_times;
 	float sample_rate = 30.0f;
-	float bone_position_weight = 1.0f;
-	float bone_velocity_weight = 1.0f;
+	float bone_position_weight = 0.5f;
+	float bone_velocity_weight = 0.5f;
 	float trajectory_position_weight = 1.0f;
 	float trajectory_facing_weight = 1.5f;
 
