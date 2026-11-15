@@ -311,6 +311,26 @@ bool VFXOperator::_get(const StringName &p_name, Variant &r_ret) const {
 	return true;
 }
 
+bool VFXOperator::_find_revertible_port(const StringName &p_name, Port &r_port) const {
+	StringName port_name;
+	// What _get_property_list() shows: a port that is not required and not linked.
+	return _parse_input_property(p_name, port_name) && find_input_port(port_name, r_port) && !r_port.required && !links.has(port_name);
+}
+
+bool VFXOperator::_property_can_revert(const StringName &p_name) const {
+	Port port;
+	return _find_revertible_port(p_name, port);
+}
+
+bool VFXOperator::_property_get_revert(const StringName &p_name, Variant &r_property) const {
+	Port port;
+	if (!_find_revertible_port(p_name, port)) {
+		return false;
+	}
+	r_property = constant_to_variant(port.default_value, port.type);
+	return true;
+}
+
 void VFXOperator::_get_property_list(List<PropertyInfo> *p_list) const {
 	LocalVector<Port> ports;
 	get_input_ports(ports);

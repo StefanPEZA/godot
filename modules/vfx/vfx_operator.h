@@ -73,6 +73,9 @@ private:
 	Dictionary links;
 
 	static bool _parse_input_property(const StringName &p_name, StringName &r_port);
+	// Whether `p_name` is the Inspector property of an input that shows a constant (so it has a
+	// default to revert to).
+	bool _find_revertible_port(const StringName &p_name, Port &r_port) const;
 
 protected:
 	static void _bind_methods();
@@ -80,6 +83,8 @@ protected:
 	static bool _rename_parameter_name(StringName &r_name, const StringName &p_from, const StringName &p_to);
 	bool _set(const StringName &p_name, const Variant &p_value);
 	bool _get(const StringName &p_name, Variant &r_ret) const;
+	bool _property_can_revert(const StringName &p_name) const;
+	bool _property_get_revert(const StringName &p_name, Variant &r_property) const;
 	void _get_property_list(List<PropertyInfo> *p_list) const;
 
 public:

@@ -86,7 +86,8 @@ void VFXBindingProperty::setup(Object *p_block, EditorProperty *p_editor, Varian
 	property_type = p_type;
 	hint_string = p_hint_string;
 	vfx_editor = p_vfx_editor;
-	if (p_full_width) {
+	full_width = p_full_width;
+	if (full_width) {
 		set_bottom_editor(hbox);
 	}
 
@@ -226,6 +227,12 @@ void VFXBindingProperty::_update_binding() {
 		_apply_bound_state();
 	}
 
+	// A link takes the whole width under the name (it would be cut beside it); a vector is
+	// there already.
+	set_bottom_editor(full_width || linked ? hbox : nullptr);
+	update_minimum_size();
+	queue_sort();
+
 	editor->set_visible(!editor_replaced);
 	bound_edit->set_visible(editor_replaced);
 	bound_edit->set_text(text);
@@ -236,7 +243,8 @@ void VFXBindingProperty::_update_binding() {
 	}
 	String tooltip;
 	if (linked) {
-		tooltip = vformat(TTR("Linked to the output \"%s\" of an operator: its value comes from the operator graph."), link_output);
+		// The text first: it is shown in full here, whatever the width.
+		tooltip = text + "\n" + vformat(TTR("Linked to the output \"%s\" of an operator: its value comes from the operator graph."), link_output);
 	} else if (bound) {
 		tooltip = vformat(TTR("Bound to the system parameter \"%s\": its value comes from the parameter (the instance's override, or its default)."), binding);
 	}

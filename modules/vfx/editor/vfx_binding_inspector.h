@@ -49,7 +49,9 @@ class PopupMenu;
 // (bind, unbind, link, unlink, undo, a parameter of the dock's system renamed, removed or retyped,
 // an operator renamed by its settings or removed; it listens to whichever system the dock edits).
 // A vector (laid out horizontally, the editor's default) takes the full width under the
-// property's name, so its fields stay readable.
+// property's name, so its fields stay readable; so does the "Linked: ..." text of any property,
+// and its tooltip repeats it in full. "Unlink" is disabled for a block outside the dock's system,
+// as binding is.
 class VFXBindingProperty : public EditorProperty {
 	GDCLASS(VFXBindingProperty, EditorProperty);
 
@@ -65,6 +67,8 @@ class VFXBindingProperty : public EditorProperty {
 	bool shown = false;
 	// A number, vector or colour: it can be linked to an operator output.
 	bool linkable = false;
+	// The editor is under the name whatever is shown (see setup()).
+	bool full_width = false;
 	// As shown: the usual editor gives way to the binding or the link (read-only, no key button).
 	bool editor_replaced = false;
 	bool is_linked = false;

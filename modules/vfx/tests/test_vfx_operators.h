@@ -318,6 +318,44 @@ TEST_CASE("[VFX] Operators: constants keep four components and emit only constan
 	SIGNAL_UNWATCH(op.ptr(), "changed");
 }
 
+TEST_CASE("[VFX] Operators: inputs revert to the port default") {
+	Ref<VFXOperatorBinary> binary;
+	binary.instantiate();
+	CHECK(binary->property_can_revert("inputs/b"));
+	CHECK(binary->property_get_revert("inputs/b") == Variant(1.0));
+	// `a` defaults to 0.
+	CHECK(binary->property_can_revert("inputs/a"));
+	CHECK(binary->property_get_revert("inputs/a") == Variant(0.0));
+	binary->set_type(VFXOperator::PORT_VECTOR3);
+	CHECK(binary->property_get_revert("inputs/b") == Variant(Vector3(1, 1, 1)));
+
+	// A linked input shows no constant to revert.
+	binary->set_input_link("a", 3, "result");
+	CHECK_FALSE(binary->property_can_revert("inputs/a"));
+	CHECK(binary->property_can_revert("inputs/b"));
+	binary->clear_input_link("a");
+	CHECK(binary->property_can_revert("inputs/a"));
+
+	// A required input has no constant either, nor does a port or a property that is not one.
+	Ref<VFXOperatorUnary> unary;
+	unary.instantiate();
+	CHECK_FALSE(unary->property_can_revert("inputs/x"));
+	CHECK_FALSE(binary->property_can_revert("inputs/zz"));
+	CHECK_FALSE(binary->property_can_revert("operation"));
+	CHECK_FALSE(binary->property_can_revert("inputs/"));
+
+	Ref<VFXOperatorCompose> compose;
+	compose.instantiate();
+	compose->set_type(VFXOperator::PORT_VECTOR4);
+	CHECK(compose->property_can_revert("inputs/w"));
+	CHECK(compose->property_get_revert("inputs/w") == Variant(1.0));
+
+	// Reverting is a set of the default, so it is an edit of the constant only.
+	binary->set("inputs/b", Vector3(5, 6, 7));
+	binary->set("inputs/b", binary->property_get_revert("inputs/b"));
+	CHECK(binary->get("inputs/b") == Variant(Vector3(1, 1, 1)));
+}
+
 TEST_CASE("[VFX] Operators: links on operators and blocks") {
 	Ref<TestOperator> op = make_test_operator();
 	SIGNAL_WATCH(op.ptr(), "changed");
