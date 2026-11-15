@@ -190,7 +190,7 @@ Rules the implementation must follow (from the spec, made exact):
 - Root velocity: the `(x, z)` origin of `R(t)^-1 * R(t + dt)` divided by `dt`.
 - `searchable_count`: all frames of a looping clip; for others the frames with `time <= length - max(trajectory_times)`, compared with a tolerance of `1e-6`.
 - A clip is "shorter than two samples" when `length * sample_rate < 1`.
-- Normalisation: `offset` is the column mean over all frames. A group is the 3 position columns of one bone, the 3 velocity columns of one bone, the 2 position columns of one trajectory time, or its 2 facing columns. The group's standard deviation is the square root of the mean of its columns' variances; below `1e-5` it counts as 1. `scale = group weight / group standard deviation`. Stored value: `(raw - offset) * scale`.
+- Normalisation: `offset` is the column mean over all frames. A group is the 3 position columns of one bone, the 3 velocity columns of one bone, the 2 position columns of one trajectory time, or its 2 facing columns. The group's standard deviation is the square root of the mean of its columns' variances; below `1e-5` it counts as 1 (amended 2026-11-16: a facing group's deviation is `max(deviation, 0.15)` instead, see the spec). `scale = group weight / group standard deviation`. Stored value: `(raw - offset) * scale`.
 - Fingerprint: a hash of `sample_rate`, the four weights, `feature_bones`, `trajectory_times`, the root motion track as a string, and for each animation its name, length and loop mode, in order.
 - Errors: exactly the list in the spec's Baking section, each message naming the offending animation, bone or value.
 

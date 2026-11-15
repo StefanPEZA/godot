@@ -86,14 +86,19 @@ transform at that frame; the root bone is the one named by the mixer's
 `root_motion_track`. This is the same transform `AnimationMixer` removes from the pose
 when it extracts root motion, so features, the visible pose and the root motion the game
 receives all agree. Facing is the root's +Z axis (Godot's model front). Trajectory
-features use only X and Z.
+features use only X and Z, so the root bone must be a ground-level bone with +Y up and
++Z forward; a rig whose root motion bone is the hips (often +X up) loses sideways travel.
+The bake prints a warning, and still succeeds, when the root bone's up axis is more than
+45° from the skeleton's up.
 
 Baked data (stored, hidden):
 
 - The feature table, one row per frame, already normalised: each column has its mean
   subtracted and is multiplied by `weight / group standard deviation`, where a group is
   one feature kind of one bone or one trajectory time. The search is then a plain
-  squared distance.
+  squared distance. A facing group's deviation is at least 0.15: facing is a unit
+  vector, and in a database where no clip turns its spread is tiny, which would turn a
+  few degrees of sway into a large cost.
 - Per clip: first row, row count, length, whether it loops, and how many leading rows
   may be searched.
 - Per frame: the root's ground velocity, used to start the trajectory prediction.
