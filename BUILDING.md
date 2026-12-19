@@ -40,7 +40,7 @@ cd godot
 git checkout polygames
 ```
 
-The repository has no submodules. Download the prebuilt Windows libraries **before the first build**. They land in `bin\build_deps\` and the build finds them there:
+The repository has no submodules. Download the prebuilt Windows libraries **before the first build**. They land in `%LOCALAPPDATA%\Godot\build_deps\` and the build finds them there. (If you run these commands from Git Bash instead of PowerShell, `MSYSTEM` is set and both the scripts and the build use `bin\build_deps\` instead. Use the same shell for the downloads and for `scons`.)
 
 ```powershell
 python .\misc\scripts\install_d3d12_sdk_windows.py   # Direct3D 12: Mesa NIR, PIX, Agility SDK
