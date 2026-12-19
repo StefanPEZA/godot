@@ -150,6 +150,8 @@ static Ref<VFXSystem> make_golden_system() {
 }
 
 TEST_CASE("[SceneTree][VFX] Operators: phase 1 source is unchanged") {
+	// Earlier tests (e.g. the logger test) may have removed the user data directory.
+	DirAccess::make_dir_recursive_absolute(OS::get_singleton()->get_user_data_dir());
 	const String path = OS::get_singleton()->get_user_data_dir().path_join("vfx_golden.tres");
 	Ref<VFXSystem> loaded;
 	String saved;
@@ -628,6 +630,7 @@ TEST_CASE("[VFX] Operators: signals are forwarded") {
 TEST_CASE("[SceneTree][VFX] Operators: emitters round trip and duplicate") {
 	GDREGISTER_CLASS(RoundTripOperator);
 
+	DirAccess::make_dir_recursive_absolute(OS::get_singleton()->get_user_data_dir());
 	const String path = OS::get_singleton()->get_user_data_dir().path_join("vfx_operators_round_trip.tres");
 	Ref<VFXSystem> loaded;
 	String saved;
