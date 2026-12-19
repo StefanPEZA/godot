@@ -241,7 +241,6 @@ void ParticlesStorage::particles_free(RID p_rid) {
 	particles->update_list.remove_from_list();
 
 	_particles_free_data(particles);
-	_particles_free_emission_buffer(particles);
 	particles_owner.free(p_rid);
 }
 
@@ -307,6 +306,13 @@ void ParticlesStorage::_particles_free_data(Particles *particles) {
 		particles->particles_sort_uniform_set = RID();
 	}
 
+	if (particles->emission_buffer != nullptr) {
+		particles->emission_buffer = nullptr;
+		particles->emission_buffer_data.clear();
+		RD::get_singleton()->free_rid(particles->emission_storage_buffer);
+		particles->emission_storage_buffer = RID();
+	}
+
 	if (particles->unused_emission_storage_buffer.is_valid()) {
 		RD::get_singleton()->free_rid(particles->unused_emission_storage_buffer);
 		particles->unused_emission_storage_buffer = RID();
@@ -324,17 +330,6 @@ void ParticlesStorage::_particles_free_data(Particles *particles) {
 	particles->particles_material_uniform_set = RID();
 }
 
-// The emission buffer only depends on the particle amount, so it's kept when other data is freed
-// (e.g. on userdata count change); otherwise particles emitted before the next update are lost.
-void ParticlesStorage::_particles_free_emission_buffer(Particles *particles) {
-	if (particles->emission_buffer != nullptr) {
-		particles->emission_buffer = nullptr;
-		particles->emission_buffer_data.clear();
-		RD::get_singleton()->free_rid(particles->emission_storage_buffer);
-		particles->emission_storage_buffer = RID();
-	}
-}
-
 void ParticlesStorage::particles_set_amount(RID p_particles, int p_amount) {
 	Particles *particles = particles_owner.get_or_null(p_particles);
 	ERR_FAIL_NULL(particles);
@@ -344,7 +339,6 @@ void ParticlesStorage::particles_set_amount(RID p_particles, int p_amount) {
 	}
 
 	_particles_free_data(particles);
-	_particles_free_emission_buffer(particles);
 
 	particles->amount = p_amount;
 
